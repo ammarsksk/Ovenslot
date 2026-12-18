@@ -1,0 +1,16 @@
+{
+  "name": "ovenslot-whatsapp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.16.0" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "demo": "node scripts/demo.js",
+    "test": "node --test",
+    "init:bimasathi": "node scripts/import-bimasathi.js",
+    "whatsapp:check": "node --env-file-if-exists=.env scripts/check.js",
+    "whatsapp:route": "node --env-file-if-exists=.env scripts/route.js",
+    "whatsapp:local-status": "node --env-file-if-exists=.env scripts/local-status.js"
+  }
+}
