@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { demoBooking, externalBooking } from './booking.js';
 import { config } from './config.js';
+import { dynamoConversationStore } from './conversation-store.js';
 import { inbox } from './inbox.js';
 import { equal, forward, signature, splitWebhook } from './meta.js';
 
@@ -70,7 +71,7 @@ function start() {
     db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000');
     const booking = settings.connectionOnly ? undefined
         : settings.bookingUrl ? externalBooking(settings) : demoBooking(db, settings.demoDate);
-    const queue = inbox(db);
+    const queue = inbox(db, dynamoConversationStore(settings));
     const server = webhookServer(settings, queue);
     let timer;
     let active;

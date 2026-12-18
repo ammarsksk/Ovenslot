@@ -10,7 +10,7 @@ import { demoBooking, pickupTimestamp } from '../src/booking.js';
 import { converse } from '../src/conversation.js';
 import { config } from '../src/config.js';
 import { inbox } from '../src/inbox.js';
-import { signature } from '../src/meta.js';
+import { replyPayload, signature, splitWebhook } from '../src/meta.js';
 import { webhookServer } from '../src/server.js';
 
 const date = '2031-12-24';
@@ -30,6 +30,12 @@ function fixture(t) {
 
 function message(id, text, from = '15550001234') {
     return { id, type: 'text', from, timestamp: String(Math.floor(Date.now() / 1000)), text: { body: text } };
+}
+function interactiveMessage(id, choiceId, title, from = '15550001234') {
+    return {
+        id, type: 'interactive', from, timestamp: String(Math.floor(Date.now() / 1000)),
+        interactive: { type: 'button_reply', button_reply: { id: choiceId, title } },
+    };
 }
 function envelope(messages, statuses = []) {
     return JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: '2000', changes: [{
@@ -82,9 +88,64 @@ test('verifies the challenge and raw signature, then routes a mixed batch once',
     while (await queue.tick({ config: settings, booking, request })) { /* drain one event */ }
     assert.equal(calls.length, 1);
     assert.equal(calls[0].to, '15550001234');
-    assert.match(calls[0].text.body, /OvenSlot bakery/);
-    assert.match(calls[0].text.body, /OVENSLOT 1/);
+    assert.equal(calls[0].type, 'interactive');
+    assert.match(calls[0].interactive.header.text, /OvenSlot Bakery/);
+    assert.deepEqual(calls[0].interactive.action.buttons.map(item => item.reply.id), [
+        'ovenslot:product:plum-cake', 'ovenslot:product:butter-cookies', 'ovenslot:orders',
+    ]);
     assert.equal(db.prepare("SELECT stage FROM wa_events WHERE id = 'oven'").get().stage, 'sent');
+});
+
+test('routes native WhatsApp choices and builds button and list payloads', async t => {
+    const selected = interactiveMessage('choice', 'ovenslot:product:plum-cake', 'Order plum cake');
+    const parsed = splitWebhook(JSON.parse(envelope([selected])), settings);
+    assert.equal(parsed.relay.length, 0);
+    assert.equal(parsed.jobs.length, 1);
+    assert.equal(parsed.jobs[0].text, 'ovenslot:product:plum-cake');
+    assert.equal(parsed.jobs[0].displayText, 'Order plum cake');
+
+    const { booking } = fixture(t);
+    const menu = await converse({
+        job: { id: 'menu', sender: 'buyer', text: 'menu' }, config: settings, booking, now,
+    });
+    const menuPayload = replyPayload(JSON.stringify(menu.message));
+    assert.equal(menuPayload.type, 'interactive');
+    assert.equal(menuPayload.interactive.type, 'button');
+    assert.equal(menuPayload.interactive.action.buttons.length, 3);
+
+    const quantity = await converse({
+        job: { id: 'product', sender: 'buyer', text: 'ovenslot:product:plum-cake' },
+        state: menu.state, config: settings, booking, now,
+    });
+    const quantityPayload = replyPayload(JSON.stringify(quantity.message));
+    assert.equal(quantityPayload.interactive.type, 'list');
+    assert.equal(quantityPayload.interactive.action.sections[0].rows.length, 4);
+    assert.equal(quantityPayload.interactive.action.sections[0].rows[0].id, 'ovenslot:qty:1');
+});
+
+test('completes an order using only native WhatsApp button and list IDs', async t => {
+    const { booking } = fixture(t);
+    let state;
+    let sequence = 0;
+    const tap = async text => {
+        const result = await converse({
+            job: { id: `tap-${++sequence}`, sender: 'button-buyer', text },
+            state, config: settings, booking, now,
+        });
+        state = result.state;
+        replyPayload(JSON.stringify(result.message));
+        return result;
+    };
+
+    await tap('menu');
+    await tap('ovenslot:product:plum-cake');
+    await tap('ovenslot:qty:1');
+    await tap(`ovenslot:pickup:${date}_13:00`);
+    const review = await tap('ovenslot:slot:0');
+    assert.match(review.message.body, /Please check your order/);
+    const confirmed = await tap('ovenslot:confirm');
+    assert.match(confirmed.message.body, /Order confirmed/);
+    assert.equal(booking('orders', { customerId: 'button-buyer' }).orders.length, 1);
 });
 
 test('persists OvenSlot before a BimaSathi relay failure and deduplicates the retried POST', async t => {
@@ -130,6 +191,7 @@ test('offers a later pickup after the last mould is taken and supports waitlisti
             job: { id: String(++id), sender, text }, state: states[sender], config: settings, booking, now,
         });
         states[sender] = result.state;
+        replyPayload(JSON.stringify(result.message));
         return result.text;
     };
     for (const sender of ['buyer-a', 'buyer-b']) {
@@ -138,8 +200,8 @@ test('offers a later pickup after the last mould is taken and supports waitlisti
     assert.match(await next('buyer-a', 'confirm'), /Order confirmed/);
     const alternate = await next('buyer-b', 'confirm');
     assert.match(alternate, /slot is no longer available/);
-    assert.match(alternate, /14:00 IST/);
-    assert.match(await next('buyer-b', 'waitlist'), /Waitlist request recorded/);
+    assert.match(alternate, /24 Dec, 2:00 PM/);
+    assert.match(await next('buyer-b', 'waitlist'), /Waitlist request saved/);
     assert.equal(db.prepare('SELECT count(*) AS n FROM demo_orders').get().n, 1);
     assert.equal(db.prepare('SELECT count(*) AS n FROM demo_waitlist').get().n, 1);
     assert.match(await next('buyer-b', 'orders'), /no confirmed orders/);

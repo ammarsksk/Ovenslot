@@ -4,6 +4,26 @@ import { phoneNumber } from './config.js';
 const PREFIX = /^OVENSLOT(?:\s*[:\-]\s*|\s+|$)/i;
 const array = value => Array.isArray(value) ? value : [];
 
+function incomingChoice(message) {
+    if (message.type === 'text' && typeof message.text?.body === 'string') {
+        const text = message.text.body.trim();
+        return { text, label: text };
+    }
+    if (message.type === 'interactive') {
+        const choice = message.interactive?.button_reply || message.interactive?.list_reply;
+        if (typeof choice?.id === 'string') {
+            return { text: choice.id.trim(), label: String(choice.title || choice.id).trim() };
+        }
+    }
+    if (message.type === 'button' && typeof message.button?.payload === 'string') {
+        return {
+            text: message.button.payload.trim(),
+            label: String(message.button.text || message.button.payload).trim(),
+        };
+    }
+    return { text: '', label: '' };
+}
+
 export function equal(left, right) {
     if (typeof left !== 'string' || typeof right !== 'string' || !right.length) return false;
     const digest = value => createHash('sha256').update(value).digest();
@@ -31,9 +51,10 @@ export function splitWebhook(payload, config) {
             const other = [];
             for (const message of array(value.messages)) {
                 if (!message || typeof message !== 'object') continue;
-                const text = typeof message.text?.body === 'string' && message.type === 'text'
-                    ? message.text.body.trim() : '';
-                const ours = config.mode === 'dedicated' || PREFIX.test(text);
+                const choice = incomingChoice(message);
+                const prefixedText = message.type === 'text' && PREFIX.test(choice.text);
+                const interactiveOvenSlot = choice.text.toLowerCase().startsWith('ovenslot:');
+                const ours = config.mode === 'dedicated' || prefixedText || interactiveOvenSlot;
                 if (!ours) {
                     other.push(message);
                     continue;
@@ -45,9 +66,11 @@ export function splitWebhook(payload, config) {
                     (config.testSenders.size && !config.testSenders.has(sender) && !config.testSenders.has(phone))) continue;
                 const timestamp = Number(message.timestamp) * 1000;
                 if (!Number.isFinite(timestamp) || timestamp <= 0 || timestamp > Date.now() + 5 * 60_000) continue;
+                const text = config.mode === 'shared' && prefixedText
+                    ? choice.text.replace(PREFIX, '') || 'menu' : choice.text || 'menu';
                 jobs.push({
                     id: message.id, sender, address: phone ? { to: phone } : { recipient: bsuid }, timestamp,
-                    text: (config.mode === 'shared' ? text.replace(PREFIX, '') || 'menu' : text).slice(0, 512),
+                    text: text.slice(0, 512), displayText: (choice.label || text).slice(0, 512),
                 });
             }
             statuses.push(...array(value.statuses).filter(item => typeof item?.id === 'string'));
@@ -101,12 +124,90 @@ export async function graph(config, resource, options = {}, request = fetch) {
     return data;
 }
 
+function decodeReply(reply) {
+    if (reply && typeof reply === 'object') return reply;
+    if (typeof reply !== 'string') return { kind: 'text', body: 'Please send MENU to continue.' };
+    try {
+        const parsed = JSON.parse(reply);
+        if (parsed && typeof parsed === 'object' && typeof parsed.body === 'string') return parsed;
+    } catch { /* Existing queued text replies are intentionally supported. */ }
+    return { kind: 'text', body: reply };
+}
+
+function limited(value, maximum, name) {
+    if (typeof value !== 'string' || !value.length || Array.from(value).length > maximum) {
+        throw new Error(`${name} must contain 1 to ${maximum} characters.`);
+    }
+    return value;
+}
+
+export function replyPayload(reply) {
+    const message = decodeReply(reply);
+    limited(message.body, 1024, 'Message body');
+    if (message.header) limited(message.header, 60, 'Message header');
+    if (message.footer) limited(message.footer, 60, 'Message footer');
+    if (message.kind === 'buttons') {
+        if (!Array.isArray(message.buttons) || message.buttons.length < 1 || message.buttons.length > 3) {
+            throw new Error('Interactive reply messages require one to three buttons.');
+        }
+        for (const button of message.buttons) {
+            limited(button.id, 256, 'Reply button ID');
+            limited(button.title, 20, 'Reply button title');
+            if (button.id !== button.id.trim()) throw new Error('Reply button IDs cannot start or end with spaces.');
+        }
+        return {
+            type: 'interactive', interactive: {
+                type: 'button',
+                ...(message.header && { header: { type: 'text', text: message.header } }),
+                body: { text: message.body },
+                ...(message.footer && { footer: { text: message.footer } }),
+                action: { buttons: message.buttons.map(button => ({
+                    type: 'reply', reply: { id: button.id, title: button.title },
+                })) },
+            },
+        };
+    }
+    if (message.kind === 'list') {
+        const rows = array(message.sections).flatMap(section => array(section.rows));
+        if (!rows.length || rows.length > 10) throw new Error('Interactive lists require one to ten rows.');
+        limited(message.button, 20, 'List button title');
+        for (const section of message.sections) {
+            limited(section.title, 24, 'List section title');
+            for (const row of section.rows) {
+                limited(row.id, 200, 'List row ID');
+                limited(row.title, 24, 'List row title');
+                if (row.description) limited(row.description, 72, 'List row description');
+            }
+        }
+        return {
+            type: 'interactive', interactive: {
+                type: 'list',
+                ...(message.header && { header: { type: 'text', text: message.header } }),
+                body: { text: message.body },
+                ...(message.footer && { footer: { text: message.footer } }),
+                action: {
+                    button: message.button,
+                    sections: message.sections.map(section => ({
+                        title: section.title,
+                        rows: section.rows.map(row => ({
+                            id: row.id, title: row.title,
+                            ...(row.description && { description: row.description }),
+                        })),
+                    })),
+                },
+            },
+        };
+    }
+    return { type: 'text', text: { body: message.body, preview_url: false } };
+}
+
 export async function sendReply(config, job, reply, request = fetch) {
+    const content = replyPayload(reply);
     const data = await graph(config, `${config.phoneId}/messages`, {
         method: 'POST', body: JSON.stringify({
             messaging_product: 'whatsapp', recipient_type: 'individual', ...job.address,
             context: { message_id: job.id }, biz_opaque_callback_data: 'ovenslot',
-            type: 'text', text: { body: reply, preview_url: false },
+            ...content,
         }),
     }, request);
     if (!data.messages?.[0]?.id) throw new Error('Meta reply receipt missing.');

@@ -2,16 +2,33 @@
 
 OvenSlot helps a home bakery check oven capacity before accepting a pickup. Customers use WhatsApp to choose a product and a pickup time, confirm or change an order, cancel, or join the waitlist. The booking service checks capacity again on confirmation. An unavailable change leaves the original reservation in place.
 
-This repository contains the WhatsApp connector, a local sample booking service, a command-line demo, and an adapter for a shared booking API. The bakery dashboard, production AWS booking backend, delay recovery, and proactive waitlist offers are outside the current implementation.
+This repository contains the WhatsApp connector, DynamoDB-backed conversation history, a local sample booking service, a command-line demo, and an adapter for a shared booking API. The bakery dashboard, production AWS booking backend, delay recovery, and proactive waitlist offers are outside the current implementation.
+
+## WhatsApp customer experience
+
+The live bot uses native WhatsApp reply buttons and list messages for the complete customer journey:
+
+- choose plum cake or butter cookies;
+- choose a valid quantity from a list;
+- select a quick pickup deadline or type another date and time;
+- choose only pickup slots that the kitchen can safely fulfil;
+- review and confirm before capacity is reserved;
+- view, change or cancel an existing order; and
+- join a waitlist when no safe slot is available.
+
+Customers can type `MENU` or `ORDERS` at any time. Numeric and text replies remain available as a fallback when interactive controls are unavailable. Interactive messages are sent only as direct replies inside WhatsApp's customer-service window.
 
 ## Run the demo
 
-Install Node.js 22.16 or newer. The project uses built-in Node modules and has no npm dependencies.
+Install Node.js 22.16 or newer, then install the AWS SDK dependencies.
 
 ```powershell
+npm.cmd install
 npm.cmd run demo
 npm.cmd test
 ```
+
+For a judge-ready walkthrough and live verification checklist, see [HACKATHON-DEMO.md](HACKATHON-DEMO.md).
 
 Start with `OVENSLOT`. Choose `1` for plum cake, enter a quantity, send the displayed date with `13:00`, choose a pickup option, and send `CONFIRM`. Use `ORDERS` to change or cancel a sample order. The demo uses fresh data on each run.
 
@@ -24,6 +41,17 @@ Copy-Item .env.example .env
 ```
 
 Fill in the Meta app ID, app secret, access token, WhatsApp Business Account ID, phone number ID, and business phone number from your account. Use a private value for `META_VERIFY_TOKEN`. Set `WHATSAPP_MODE=dedicated` for an OvenSlot-only number. To test live welcome replies with bookings closed, set `WHATSAPP_CONNECTION_ONLY=true` and `WHATSAPP_SEND_ENABLED=true`.
+
+## DynamoDB conversation history
+
+Create a DynamoDB table with a string partition key named `phoneNumber`. The WhatsApp service stores one item per customer containing the current conversation `state`, a bounded `history`, `updatedAt` in epoch milliseconds, and `expiresAt` in epoch seconds. The default table name is `OvenSlotConversations` in `ap-south-1`.
+
+```powershell
+aws dynamodb create-table --table-name OvenSlotConversations --attribute-definitions AttributeName=phoneNumber,AttributeType=S --key-schema AttributeName=phoneNumber,KeyType=HASH --billing-mode PAY_PER_REQUEST --region ap-south-1
+aws dynamodb update-time-to-live --table-name OvenSlotConversations --time-to-live-specification "Enabled=true,AttributeName=expiresAt" --region ap-south-1
+```
+
+Set `AWS_REGION`, `DYNAMODB_CONVERSATION_TABLE`, `CONVERSATION_TTL_DAYS`, and `CONVERSATION_HISTORY_LIMIT` as needed. Use the normal AWS credential provider chain or an attached IAM role; do not place AWS access keys in `.env`. The runtime identity only needs `dynamodb:GetItem` and `dynamodb:PutItem` on this table.
 
 ```powershell
 npm.cmd start
