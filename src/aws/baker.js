@@ -1,5 +1,6 @@
 
 import { Conflict } from './store.js';
+import { readRefund } from './refunds.js';
 import { available, dateValue, day, defaultKitchen, initialProducts, int, localDay, minute,
     openDay, ovenOf, roundPickup, timeOn, workingBatch } from './kitchen.js';
 import { audit, bad, clean, displayOrder, epoch, hash, notice, orderKey, put, terminal, transaction, uid, verify } from './records.js';
@@ -19,7 +20,7 @@ export function bakerService(store, service, clock = Date.now) {
                 .map(({ id, items, pickupAt, state, kind }) => ({ id, items, pickupAt, state, kind })),
             help: help.filter(item => item.status === 'open').map(({ id, reason, at, address }) => ({ id, reason, at, contact: address?.to })),
             audit: changes.sort((a, b) => b.at - a.at).slice(0, 20),
-            noticeIssues: notices.filter(item => ['failed', 'unknown', 'undelivered'].includes(item.state)).length,
+            noticeIssues: notices.filter(item => ['failed', 'unknown', 'undelivered', 'awaiting-template'].includes(item.state)).length,
         };
     }
 
@@ -204,12 +205,23 @@ export function bakerService(store, service, clock = Date.now) {
                 const order = await store.get(orderKey(input.id));
                 if (!order || order.v !== input.version) throw new Conflict();
                 const next = input.status;
-                if (next === 'cancelled') return service.cancel(order, now, actor);
+                if (next === 'cancelled') return service.cancel(order, now, actor, input.refund ? readRefund(input.refund, order) : undefined);
                 const transitions = { confirmed: ['baking'], baking: ['ready'], ready: ['collected', 'no-show'] };
                 if (!transitions[order.status]?.includes(next)) throw bad('This order cannot move to that status.');
                 const updated = { ...order, status: next, updatedAt: now };
                 return ok([put(orderKey(order.id), updated, order), audit('order.' + next, actor, now, order.id),
-                    ...[next === 'ready' && notice('ready', updated, now)].filter(Boolean)]);
+                    ...[notice(next === 'ready' ? 'ready' : 'status', updated, now, { orderStatus: next })].filter(Boolean)]);
+            }
+            if (action === 'refund') {
+                const order = await store.get(orderKey(input.id));
+                if (!order || order.v !== input.version) throw new Conflict();
+                if (order.status !== 'cancelled') throw bad('A refund update requires a cancelled order.');
+                const refund = readRefund(input.refund, order);
+                if (order.refund?.status === 'sent' && refund.status !== 'sent') throw bad('A sent refund cannot be moved back to pending.');
+                if (JSON.stringify({ status: 'none', ...order.refund }) === JSON.stringify(refund)) return ok([]);
+                const updated = { ...order, refund, updatedAt: now };
+                return ok([put(orderKey(order.id), updated, order), audit('refund.' + refund.status, actor, now, order.id),
+                    ...[notice('refund', updated, now, { refund })].filter(Boolean)]);
             }
             if (action === 'help-reply') {
                 const id = 'HELP#' + input.id;

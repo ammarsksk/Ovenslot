@@ -209,7 +209,7 @@ test('earliest pickup compares standard against the faster priority opening and 
     const cart = await bag(f, a);
     let flow = await tap(f, a, cart, 'types');
     flow = await tap(f, a, flow, 'earliest');
-    assert.match(flow.text, /earliest opening is Priority/);
+    assert.match(flow.text, /soonest pickup is Priority/);
     const standard = actionId(flow, 'quote:standard:');
     const priority = actionId(flow, 'quote:priority:');
     assert.ok(Number(standard.split(':').at(-1)) > Number(priority.split(':').at(-1)));
@@ -299,11 +299,12 @@ test('ready updates use a quick reply in-session and an approved template after 
     f.setTime(f.clock() + 25 * 60 * minute);
     const payloads = [];
     await sendDueNotices({ store: f.store, service: f.service, now: f.clock(),
-        templates: { ready: { name: 'ovenslot_ready_v2', language: 'en' } },
+        templates: { ready_early: { name: 'ovenslot_ready_early_v2', language: 'en' } },
         deliver: async (_address, payload) => { payloads.push(payload); return 'ready'; },
     });
     assert.equal(payloads.length, 1);
     assert.equal(payloads[0].type, 'template');
+    assert.equal(payloads[0].template.name, 'ovenslot_ready_early_v2');
     assert.ok(payloads[0].template.components.some(component => component.type === 'button'));
 });
 
@@ -404,4 +405,108 @@ test('greetings on a paused bakery still expose order history and button-based h
     const sent = await tap(f, a, help, 'support:ingredient');
     assert.match(sent.text, /Request sent|Reference/);
     assert.equal((await f.action('dashboard')).help[0].reason, 'Menu or ingredient question');
+});
+
+
+test('every baker status transition produces an ordered update, including ready before pickup', async () => {
+    const f = await fixture({ priorityReserve: 0 });
+    const review = await toReview(f, a, 'standard', '13:00');
+    const confirmation = await tap(f, a, review, 'confirm-updates');
+    const [booked] = (await f.action('dashboard')).orders;
+    const events = [];
+    async function flush() {
+        await sendDueNotices({ store: f.store, service: f.service, now: f.clock(),
+            deliver: async (address, payload) => { assert.equal(address.to, a); events.push(payload.interactive.body.text); return 'notice-' + events.length; },
+        });
+    }
+    await f.action('status', { id: booked.id, status: 'baking', version: booked.version });
+    let [current] = (await f.action('dashboard')).orders;
+    await f.action('status', { id: booked.id, status: 'ready', version: current.version });
+    await flush();
+    assert.match(events[0], /started preparing/);
+    assert.match(events[1], /ready early/);
+    assert.match(events[1], /original pickup time still stands/);
+    [current] = (await f.action('dashboard')).orders;
+    await f.action('status', { id: booked.id, status: 'collected', version: current.version });
+    await flush();
+    assert.match(events[2], /marked your order as collected/);
+    await flush();
+    assert.equal(events.length, 3);
+    const refreshed = await tap(f, a, confirmation, 'order:');
+    assert.match(refreshed.text, /Status: Collected/);
+});
+
+test('rapid transitions are all delivered without claiming an old pickup is still ready', async () => {
+    const f = await fixture();
+    const review = await toReview(f, a, 'standard', '13:00');
+    await tap(f, a, review, 'confirm-updates');
+    for (const status of ['baking', 'ready', 'no-show']) {
+        const [order] = (await f.action('dashboard')).orders;
+        await f.action('status', { id: order.id, status, version: order.version });
+    }
+    const events = [];
+    await sendDueNotices({ store: f.store, service: f.service, now: f.clock(),
+        deliver: async (_address, payload) => { events.push(payload.interactive.body.text); return 'notice-' + events.length; },
+    });
+    assert.equal(events.length, 3);
+    assert.match(events[1], /was marked ready/);
+    assert.match(events[1], /Latest status: Pickup missed/);
+    assert.match(events[2], /marked your pickup as missed/);
+});
+
+test('baker cancellations and later refund changes send the amount, method and reference recorded by the baker', async () => {
+    const f = await fixture();
+    const review = await toReview(f, a, 'standard', '13:00');
+    const confirmed = await tap(f, a, review, 'confirm-updates');
+    let [order] = (await f.action('dashboard')).orders;
+    await assert.rejects(f.action('status', { id: order.id, status: 'cancelled', version: order.version,
+        refund: { status: 'pending', amount: 31000, method: 'UPI' } }), /no more than/);
+    await f.action('status', { id: order.id, status: 'cancelled', version: order.version,
+        refund: { status: 'pending', amount: 30000, method: 'UPI', expected: day } });
+    const notices = [];
+    const flush = () => sendDueNotices({ store: f.store, service: f.service, now: f.clock(),
+        deliver: async (_address, message) => { notices.push(message.interactive.body.text); return 'notice-' + notices.length; },
+    });
+    await flush();
+    assert.match(notices[0], /Refund pending: ₹300.00 via UPI/);
+    assert.match(notices[0], /2031-12-24/);
+    [order] = (await f.action('dashboard')).orders;
+    await f.action('refund', { id: order.id, version: order.version,
+        refund: { status: 'sent', amount: 30000, method: 'UPI', reference: 'RF-204' } });
+    await flush();
+    assert.match(notices[1], /Refund sent by the bakery: ₹300.00 via UPI. Reference: RF-204/);
+    assert.equal(notices.length, 2);
+    const updated = await tap(f, a, confirmed, 'order:');
+    assert.match(updated.text, /RF-204/);
+});
+
+test('customer cancellations explain pay at pickup and do not claim to issue a refund', async () => {
+    const f = await fixture();
+    const review = await toReview(f, a, 'standard', '13:00');
+    const confirmed = await tap(f, a, review, 'confirm');
+    const cancellation = await tap(f, a, confirmed, 'cancel:');
+    const result = await tap(f, a, cancellation, 'cancel-confirm');
+    assert.match(result.text, /no payment on file to refund/i);
+    assert.match(result.text, /Get help/);
+    assert.doesNotMatch(result.text, /Refund sent/);
+});
+
+test('a missing approval keeps the out-of-window update queued for retry', async () => {
+    const f = await fixture();
+    const review = await toReview(f, a, 'standard', '13:00');
+    await tap(f, a, review, 'confirm-updates');
+    const [order] = (await f.action('dashboard')).orders;
+    f.setTime(f.clock() + 25 * 60 * minute);
+    await f.action('status', { id: order.id, status: 'baking', version: order.version });
+    await sendDueNotices({ store: f.store, service: f.service, now: f.clock(), deliver: () => assert.fail('Approved template expected.') });
+    const [pending] = (await f.store.list('NOTICE#')).filter(event => event.orderStatus === 'baking');
+    assert.equal(pending.state, 'awaiting-template');
+    f.setTime(f.clock() + 16 * minute);
+    const deliveries = [];
+    await sendDueNotices({ store: f.store, service: f.service, now: f.clock(),
+        templates: { status: { name: 'ovenslot_status_v2', language: 'en' } },
+        deliver: async (_address, payload) => { deliveries.push(payload); return 'status-template'; },
+    });
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].template.name, 'ovenslot_status_v2');
 });

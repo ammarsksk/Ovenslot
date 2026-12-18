@@ -193,6 +193,20 @@ async function perform(element, run) {
     }
 }
 
+function refundFields(order) {
+    const refund = order.refund || {};
+    return select('Refund status', 'refundStatus', [['none', 'Pay at pickup / no payment recorded'], ['pending', 'Refund pending'],
+        ['sent', 'Refund sent']], refund.status || 'none') +
+        field('Refund amount (INR)', 'amount', (refund.amount ?? order.total) / 100, 'number', 'min="0" step="0.01"') +
+        select('Refund method', 'method', ['UPI', 'Card', 'Bank transfer', 'Cash', 'Other'].map(method => [method, method]), refund.method) +
+        field('Expected send date (optional)', 'expected', refund.expected || '', 'date') +
+        field('Refund reference (required when sent)', 'reference', refund.reference || '', 'text', 'maxlength="40"') +
+        '<p class="form-note wide">Record the actual refund here after arranging it separately. The app sends the customer these details.</p>';
+}
+
+const refundInput = x => ({ status: x.refundStatus, amount: Math.round(Number(x.amount) * 100), method: x.method,
+    expected: x.refundStatus === 'pending' ? x.expected : '', reference: x.reference });
+
 function modal(action, id) {
     const data = state.data;
     const setup = data.setup;
@@ -218,17 +232,21 @@ function modal(action, id) {
         const options = choices[order.status] || [];
         const details = '<p class="form-note wide">' + escape(items(order.items)) + ' · ' + price(order.total) + '<br>Pickup ' +
             fullTime.format(order.pickupAt) + ' · ' + escape(statusLabel(order.status)) +
-            (order.proposal ? '<br>Revised pickup offered for ' + fullTime.format(order.proposal.pickupAt) : '') + '</p>';
+            (order.proposal ? '<br>Revised pickup offered for ' + fullTime.format(order.proposal.pickupAt) : '') +
+            (order.refund?.status && order.refund.status !== 'none' ? '<br>Refund ' + escape(order.refund.status) + ' · ' + price(order.refund.amount) : '') + '</p>';
         form('Order ' + id, details + (options.length ? select('Next step', 'status', options) : ''), options.length ? 'Continue' : 'Done', x => {
             if (x.status === 'cancelled') {
-                form('Cancel ' + id + '?', '<p class="form-note wide">OvenSlot releases capacity from batches that have not started. It will attempt to notify the customer.</p>', 'Cancel booking', async () => {
-                    const result = await api('status', { id, status: x.status, version: order.version });
+                form('Cancel ' + id + '?', '<p class="form-note wide">Cancellation releases capacity from batches that have not started.</p>' +
+                    refundFields(order), 'Cancel booking', async fields => {
+                    const result = await api('status', { id, status: x.status, version: order.version, refund: refundInput(fields) });
                     if (result.result === 'stale_order') throw new Error('This order has already been closed.');
                 });
                 return false;
             }
             return x.status ? api('status', { id, status: x.status, version: order.version }) : undefined;
-        });
+        }, order.status === 'cancelled' ? button('Update refund', 'refund', id) : '');
+    } else if (action === 'refund') {
+        form('Refund for ' + id, refundFields(order), 'Save refund update', x => api('refund', { id, version: order.version, refund: refundInput(x) }));
     } else if (action === 'delay') {
         form('Preview a delay', field('Delay in minutes', 'minutes', 30, 'number', 'min="1" max="360" required') +
             select('Reason shown to customer', 'reason', [['kitchen', 'Kitchen running late'], ['priority', 'Priority batch affected schedule'],

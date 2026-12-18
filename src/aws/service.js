@@ -181,18 +181,20 @@ export function bakeryService(store, clock = Date.now) {
                 ...quote.lines.map(item => verify('PRODUCT#' + item.product, products.find(product => product.id === item.product && product.v))),
                 put(quoteKey(quote.id), { ...quote, expiresAt: epoch(now), used: true }, quote),
                 audit(prior ? 'order.changed' : 'order.confirmed', input.actor || 'customer', now, order.id),
-                ...[reminder(order, now)].filter(Boolean),
+                ...[reminder(order, now), input.source === 'manual' && !prior &&
+                    notice('status', order, now, { orderStatus: 'confirmed' })].filter(Boolean),
             ],
         };
     }
 
-    async function cancel(order, now, actor) {
+    async function cancel(order, now, actor, refund) {
         const batches = await Promise.all(order.allocations.map(allocation => store.get(allocation.key)));
         const releases = editable(order, batches.filter(Boolean), now);
         if (terminal.has(order.status) || actor === 'customer' && !releases) {
             return { result: { result: 'stale_order' }, writes: [] };
         }
-        const cancelled = { ...order, status: 'cancelled', atRisk: false, proposal: undefined, updatedAt: now };
+        const cancelled = { ...order, status: 'cancelled', atRisk: false, proposal: undefined, updatedAt: now,
+            ...(refund && { refund }) };
         return {
             result: { result: 'cancelled', order: displayOrder({ ...cancelled, v: order.v + 1 }) },
             writes: [
@@ -202,7 +204,7 @@ export function bakeryService(store, clock = Date.now) {
                         priorityUsed: batch.priorityUsed - (order.kind === 'priority' ? units : 0) }, batch);
                 }),
                 put(orderKey(order.id), cancelled, order), audit('order.cancelled', actor, now, order.id),
-                ...[actor !== 'customer' && notice('cancelled', cancelled, now)].filter(Boolean),
+                ...[actor !== 'customer' && notice('cancelled', cancelled, now, { refund: cancelled.refund })].filter(Boolean),
             ],
         };
     }

@@ -3,6 +3,7 @@ import { customerMessage } from './customer.js';
 import { Conflict } from './store.js';
 import { day, formatTime, minute, money } from './kitchen.js';
 import { epoch, hash, orderKey, put, waitKey } from './records.js';
+import { refundText } from './refunds.js';
 
 const replyId = id => 'REPLY#' + hash(id);
 const chatId = id => 'CHAT#' + hash(id);
@@ -67,18 +68,51 @@ function noticeButton(action, title, id = '') {
     return { id: 'ovenslot:notice:' + action + (id ? ':' + id : ''), title };
 }
 
+const statusLine = { confirmed: 'Confirmed', baking: 'Baking', ready: 'Ready for pickup', collected: 'Collected',
+    cancelled: 'Cancelled', 'no-show': 'Pickup missed' };
+
 function makeNotice(item, order) {
     const id = item.orderId;
     const when = Number.isFinite(item.pickupAt) ? formatTime(item.pickupAt) + ' IST' : '';
     const orderLink = [noticeButton('order', 'View order', id)];
     const helpLink = [noticeButton('help', 'Get help')];
     switch (item.kind) {
-    case 'ready': return { text: id + ' is ready for pickup. Your pickup is ' + when + '.\n\nNext: View your pickup details.',
-        detail: when, buttons: orderLink };
+    case 'ready': {
+        const early = item.createdAt < item.pickupAt;
+        const current = order?.status === 'ready' && order.pickupAt === item.pickupAt;
+        const title = current ? (early ? 'Your order is ready early.' : 'Your order is ready for pickup.') :
+            'Your order was marked ready. Latest status: ' + (statusLine[order?.status] || 'Open your order') + '.';
+        const pickup = current ? 'Scheduled pickup: ' + when + (early ? '. Your original pickup time still stands.' : '.') :
+            'Open your order for the latest pickup details.';
+        return { text: title + '\n\nOrder: ' + id + '\n' + pickup + '\n\nNext: View your order.',
+            detail: title + ' ' + pickup, buttons: orderLink,
+            templateKind: current ? (early ? 'ready_early' : 'ready') : 'status' };
+    }
+    case 'status': {
+        const lead = ({
+            confirmed: 'Your order is confirmed.',
+            baking: 'The baker started preparing your order.',
+            collected: 'The bakery marked your order as collected.',
+            'no-show': 'The bakery marked your pickup as missed.',
+        })[item.orderStatus] || 'Your order status was updated.';
+        const latest = order?.status !== item.orderStatus && statusLine[order?.status] ?
+            ' Latest status: ' + statusLine[order.status] + '.' : '';
+        const pickup = ['confirmed', 'baking'].includes(item.orderStatus) && !latest ? ' Scheduled pickup: ' + when + '.' : '';
+        const details = lead + pickup + latest;
+        return { text: 'Order: ' + id + '\n' + details + '\n\nNext: View your order for details.', detail: details, buttons: orderLink };
+    }
     case 'reminder': return { text: 'Pickup reminder for ' + id + ': ' + when + '.\n\nNext: View your booking.',
         detail: when, buttons: orderLink };
-    case 'cancelled': return { text: id + ' was cancelled by the bakery.\n\nNext: Open the order if you need to check its status.',
-        detail: 'Cancelled', buttons: orderLink };
+    case 'cancelled': {
+        const detail = refundText(order?.refund || item.refund);
+        return { text: 'Order ' + id + ' was cancelled by the bakery.\n\n' + detail + '\n\nNext: View your order for details.',
+            detail: 'Cancelled. ' + detail, buttons: orderLink };
+    }
+    case 'refund': {
+        const detail = refundText(order?.refund || item.refund);
+        return { text: 'Refund update for ' + id + '\n\n' + detail + '\n\nNext: View your order for details.',
+            detail, buttons: orderLink };
+    }
     case 'help': return { text: 'Reply from the baker: ' + item.text + '\n\nNext: Get help if you need anything else.',
         detail: item.text.replace(/\s+/g, ' '), buttons: helpLink };
     case 'delay': {
@@ -115,7 +149,7 @@ async function noticeStillCurrent(item, order, store, now) {
     if (item.kind === 'delay') return order?.atRisk && order.proposal?.id === item.proposalId && !order.proposal?.declined;
     if (item.kind === 'reminder') return ['confirmed', 'baking', 'ready'].includes(order?.status) &&
         !order.atRisk && order.pickupAt === item.pickupAt && item.pickupAt > now;
-    if (item.kind === 'ready') return order?.status === 'ready' && order.pickupAt === item.pickupAt;
+    if (item.kind === 'ready' || item.kind === 'status') return Boolean(order);
     return order?.status === 'cancelled';
 }
 
@@ -123,8 +157,10 @@ export async function sendDueNotices({ store, service, deliver, templates = {}, 
     await service.offerWaitlist(now);
     const items = await store.list('NOTICE#');
     let sent = 0;
-    for (const item of items.filter(row => (row.state === 'pending' && row.due <= now) ||
-        (row.state === 'sending' && row.startedAt + 3 * minute < now)).slice(0, 30)) {
+    const due = items.filter(row => (['pending', 'awaiting-template'].includes(row.state) && row.due <= now) ||
+        (row.state === 'sending' && row.startedAt + 3 * minute < now));
+    due.sort((a, b) => a.createdAt - b.createdAt || (a.orderVersion || 0) - (b.orderVersion || 0));
+    for (const item of due.slice(0, 30)) {
         const id = 'NOTICE#' + item.id;
         const finish = async (state, data = {}, from = item) => store.commit([put(id, { ...from, state, ...data }, from)]);
         if (item.state === 'sending') {
@@ -148,7 +184,7 @@ export async function sendDueNotices({ store, service, deliver, templates = {}, 
         if (!windowOpen) {
             const template = await resolveTemplate(templateKind || item.kind);
             if (!template?.name) {
-                try { await finish('undelivered', { reason: 'approved_template_required' }); }
+                try { await finish('awaiting-template', { due: now + 15 * minute, reason: 'approved_template_required' }); }
                 catch (error) { if (!(error instanceof Conflict)) throw error; }
                 continue;
             }

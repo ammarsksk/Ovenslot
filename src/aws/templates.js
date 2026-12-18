@@ -1,4 +1,4 @@
-const knownKinds = new Set(['ready', 'reminder', 'delay', 'delay_help', 'waitlist', 'cancelled', 'help']);
+const knownKinds = new Set(['status', 'ready', 'ready_early', 'reminder', 'delay', 'delay_help', 'waitlist', 'cancelled', 'refund', 'help']);
 const cache = new Map();
 
 export async function approvedTemplate(meta, kind, graph, now = Date.now()) {

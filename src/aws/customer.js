@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { formatTime, money, timeOn } from './kitchen.js';
+import { refundText } from './refunds.js';
 
 const main = ['home', 'Main menu'];
 const hours = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true });
@@ -105,8 +106,8 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
             return cart(value, 'The menu changed. Edit your basket before choosing a pickup.');
         }
         return screen('Step 2 of 5 | Pickup type', [note,
-            'Standard uses regular capacity.\nPriority can use reserved capacity for an extra ' + money(bakery.priorityFee) +
-            '.\nEarliest pickup compares both. You will see any fee before you choose.',
+            'Standard pickup: Choose from regular slots at the menu price.\n\nPriority pickup: See slots with reserved capacity. Adds ' + money(bakery.priorityFee) +
+            ' per order.\n\nEarliest pickup: See the first available time for each option, with both totals. You choose which one to book.',
         ].filter(Boolean).join('\n\n'), 'Choose Standard, Priority, or Earliest pickup.',
         [['days:standard:0', 'Standard pickup'], ['days:priority:0', 'Priority pickup'], ['earliest', 'Earliest pickup'],
             ['cart', 'Back to basket'], backFor(value)], { draft: value });
@@ -129,7 +130,7 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
     async function times(kind, date, page = 0, note = '') {
         const { times: available } = await api('browse', { ...draft, date, kind });
         if (!available.length) return dates(kind, 0, false, note || 'Those times filled or the schedule changed.');
-        return screen('Step 4 of 5 | Choose a time', [note, dateLabel(date) + ' | ' + kindName(kind) + ' pickup\nAll times are in IST.'].filter(Boolean).join('\n\n'),
+        return screen('Step 4 of 5 | Choose a time', [note, dateLabel(date) + ' | ' + kindName(kind) + ' pickup\nEach time below is when you can come to collect your order. Times are in India Standard Time (IST).'].filter(Boolean).join('\n\n'),
             'Select a time to review the order and total.',
             pageOf(available.map(time => ['quote:' + kind + ':' + time, hours.format(time) + ' IST']), page,
                 'times:' + kind + ':' + date, [['days:' + kind + ':0', 'Change day'], orderBack]), { draft });
@@ -140,9 +141,15 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         if (!options.length) return dates('standard');
         const standard = options.find(option => option.kind === 'standard');
         const priority = options.find(option => option.kind === 'priority');
-        const label = priority && (!standard || priority.pickupAt < standard.pickupAt)
-            ? 'The earliest opening is Priority. Its total includes the priority fee.'
-            : 'Compare the first available opening for each booking type.';
+        let label = 'Choose either pickup. A priority fee applies only if you confirm a Priority booking.';
+        if (priority && (!standard || priority.pickupAt < standard.pickupAt)) {
+            label = 'The soonest pickup is Priority at ' + pickupLabel(priority.pickupAt) + '. The ' + money(priority.total) +
+                ' total includes the priority fee.' + (standard ? '\n\nThe first Standard pickup is ' + pickupLabel(standard.pickupAt) +
+                    ' for ' + money(standard.total) + '.' : '\n\nThere are no Standard slots for this basket right now.');
+        } else if (standard) {
+            label = 'The soonest pickup is already available at the Standard price: ' + pickupLabel(standard.pickupAt) +
+                ' for ' + money(standard.total) + '.';
+        }
         return screen('Steps 3 and 4 | Earliest pickups', label, 'Choose a pickup to review the date, time, and total.',
             [...options.map(option => ['quote:' + option.kind + ':' + option.pickupAt, 'Earliest ' + kindName(option.kind),
                 pickupLabel(option.pickupAt) + ' | ' + money(option.total)]), ['types', 'Pickup types'], orderBack], { draft });
@@ -159,7 +166,7 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
             (activeOrder ? '\nYour current booking stays in place until you confirm this change.' :
                 '\nPay at pickup. Your order is booked after you confirm.'),
             activeOrder ? 'Confirm the change or choose a different pickup.' :
-                'Confirm with pickup updates to receive reminders and delay notices, or confirm without messages.',
+                'Choose Confirm with updates for booking, baking, ready, delay, cancellation and refund messages. Choose Confirm only to book without automatic updates.',
             [activeOrder ? ['confirm', 'Confirm change'] : ['confirm-updates', 'Confirm with updates'],
                 ...(!activeOrder ? [['confirm', 'Confirm only']] : []),
                 ['types', 'Change pickup'], ['cart', 'Edit basket'], orderBack], { draft, quote });
@@ -180,7 +187,9 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         const order = records.find(record => record.id === id);
         if (!order) return orders(0, 'That booking is unavailable on this WhatsApp account.');
         const details = [note, 'Status: ' + statusName(order.status), summaryOfOrder(order), 'Pickup: ' + pickupLabel(order.pickupAt),
-            'Booking: ' + kindName(order.kind) + '\nTotal: ' + money(order.total), related.address ? 'Address: ' + related.address : 'Pickup address: Choose Get help to ask the bakery.', related.pickupNote];
+            'Booking: ' + kindName(order.kind) + '\nTotal: ' + money(order.total)];
+        if (order.status === 'cancelled') details.push(refundText(order.refund));
+        else details.push(related.address ? 'Address: ' + related.address : 'Pickup address: Choose Get help to ask the bakery.', related.pickupNote);
         const rows = [];
         if (order.atRisk) {
             details.push(order.proposal?.pickupAt ? 'Proposed pickup: ' + pickupLabel(order.proposal.pickupAt) +
