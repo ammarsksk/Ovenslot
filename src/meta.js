@@ -70,6 +70,8 @@ export function splitWebhook(payload, config) {
                     ? choice.text.replace(PREFIX, '') || 'menu' : choice.text || 'menu';
                 jobs.push({
                     id: message.id, sender, address: phone ? { to: phone } : { recipient: bsuid }, timestamp,
+                    ...(['interactive', 'button'].includes(message.type) && { kind: 'choice' }),
+                    ...(!['text', 'interactive', 'button'].includes(message.type) && { kind: 'unsupported' }),
                     text: text.slice(0, 512), displayText: (choice.label || text).slice(0, 512),
                 });
             }

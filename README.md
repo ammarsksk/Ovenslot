@@ -1,5 +1,7 @@
 # OvenSlot
 
+The AWS dashboard, customer ordering, and deployment instructions are in [AWS-OVENSLOT.md](AWS-OVENSLOT.md).
+
 OvenSlot helps a home bakery check oven capacity before accepting a pickup. Customers use WhatsApp to choose a product and a pickup time, confirm or change an order, cancel, or join the waitlist. The booking service checks capacity again on confirmation. An unavailable change leaves the original reservation in place.
 
 This repository contains the WhatsApp connector, DynamoDB-backed conversation history, a local sample booking service, a command-line demo, and an adapter for a shared booking API. The bakery dashboard, production AWS booking backend, delay recovery, and proactive waitlist offers are outside the current implementation.

@@ -1,0 +1,247 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: OvenSlot customer WhatsApp and baker dashboard
+Parameters:
+  MetaSecretArn:
+    Type: String
+    AllowedPattern: '^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+$'
+  DashboardCallback:
+    Type: String
+    Default: http://localhost:3300/dashboard
+  WhatsAppLive:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    MemorySize: 256
+    Environment:
+      Variables:
+        BAKERY_TABLE: !Ref BakeryTable
+        META_SECRET_ARN: !Ref MetaSecretArn
+        WHATSAPP_LIVE: !Ref WhatsAppLive
+Resources:
+  BakeryTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      TableClass: STANDARD
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: sk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+        - AttributeName: sk
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+  MessageDeadLetters:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  MessageQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      SqsManagedSseEnabled: true
+      DeduplicationScope: messageGroup
+      FifoThroughputLimit: perMessageGroupId
+      VisibilityTimeout: 240
+      MessageRetentionPeriod: 345600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt MessageDeadLetters.Arn
+        maxReceiveCount: 6
+  Bakers:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${AWS::StackName}-bakers"
+      UserPoolTier: ESSENTIALS
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      MfaConfiguration: OPTIONAL
+      EnabledMfas: [SOFTWARE_TOKEN_MFA]
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          RequireUppercase: true
+  BakerGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Bakers
+      UserPoolId: !Ref Bakers
+  SignInDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      Domain: !Sub "oven-${AWS::AccountId}-${AWS::StackName}"
+      UserPoolId: !Ref Bakers
+      ManagedLoginVersion: 2
+  BakerClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: OvenSlot dashboard
+      UserPoolId: !Ref Bakers
+      GenerateSecret: false
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email]
+      CallbackURLs: [!Ref DashboardCallback]
+      LogoutURLs: [!Ref DashboardCallback]
+      SupportedIdentityProviders: [COGNITO]
+      EnableTokenRevocation: true
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      IdTokenValidity: 1
+  BakerBranding:
+    Type: AWS::Cognito::ManagedLoginBranding
+    DependsOn: SignInDomain
+    Properties:
+      UserPoolId: !Ref Bakers
+      ClientId: !Ref BakerClient
+      UseCognitoProvidedValues: true
+  OvenApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 80
+        ThrottlingRateLimit: 45
+      Auth:
+        Authorizers:
+          BakerJwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              audience: [!Ref BakerClient]
+              issuer: !Sub "https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${Bakers}"
+  BakeryDataPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:ConditionCheckItem]
+            Resource: !GetAtt BakeryTable.Arn
+          - Effect: Allow
+            Action: secretsmanager:GetSecretValue
+            Resource: !Ref MetaSecretArn
+  PublicApi:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/aws/handler.api
+      Timeout: 18
+      Policies:
+        - !Ref BakeryDataPolicy
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt MessageQueue.QueueName
+      Environment:
+        Variables:
+          INBOX_QUEUE: !Ref MessageQueue
+          AUTH_CLIENT_ID: !Ref BakerClient
+          AUTH_ORIGIN: !Sub "https://${SignInDomain}.auth.${AWS::Region}.amazoncognito.com"
+      Events:
+        Health:
+          Type: HttpApi
+          Properties: { ApiId: !Ref OvenApi, Path: /healthz, Method: GET }
+        WebhookVerify:
+          Type: HttpApi
+          Properties: { ApiId: !Ref OvenApi, Path: /webhook/whatsapp, Method: GET }
+        WebhookReceive:
+          Type: HttpApi
+          Properties: { ApiId: !Ref OvenApi, Path: /webhook/whatsapp, Method: POST }
+        Dashboard:
+          Type: HttpApi
+          Properties: { ApiId: !Ref OvenApi, Path: /dashboard, Method: GET }
+        DashboardAssets:
+          Type: HttpApi
+          Properties: { ApiId: !Ref OvenApi, Path: "/dashboard/{asset+}", Method: GET }
+        BakerActions:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref OvenApi
+            Path: /api/baker
+            Method: POST
+            Auth:
+              Authorizer: BakerJwt
+  WhatsAppInbox:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/aws/handler.inbox
+      Timeout: 35
+      Policies:
+        - !Ref BakeryDataPolicy
+        - SQSPollerPolicy:
+            QueueName: !GetAtt MessageQueue.QueueName
+      Events:
+        OrderedMessages:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt MessageQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes: [ReportBatchItemFailures]
+  WhatsAppNotifications:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: src/aws/handler.notifications
+      Timeout: 55
+      Policies: [!Ref BakeryDataPolicy]
+      Events:
+        DueNotifications:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+            RetryPolicy:
+              MaximumRetryAttempts: 1
+              MaximumEventAgeInSeconds: 90
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${PublicApi}"
+      RetentionInDays: 14
+  InboxLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${WhatsAppInbox}"
+      RetentionInDays: 14
+  NotificationLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${WhatsAppNotifications}"
+      RetentionInDays: 14
+Outputs:
+  DashboardUrl:
+    Value: !Sub "https://${OvenApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/dashboard"
+  WhatsAppWebhook:
+    Value: !Sub "https://${OvenApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/webhook/whatsapp"
+  BakerPoolId:
+    Value: !Ref Bakers
+  BakerClientId:
+    Value: !Ref BakerClient
+  DataTable:
+    Value: !Ref BakeryTable
+  DeadLetterQueue:
+    Value: !Ref MessageDeadLetters

@@ -3,9 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.16.0" },
+  "engines": {
+    "node": ">=22.16.0"
+  },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-secrets-manager": "^3.1193.0",
+    "@aws-sdk/client-sqs": "^3.1193.0",
     "@aws-sdk/lib-dynamodb": "^3.1193.0"
   },
   "scripts": {
@@ -15,6 +19,8 @@
     "init:bimasathi": "node scripts/import-bimasathi.js",
     "whatsapp:check": "node --env-file-if-exists=.env scripts/check.js",
     "whatsapp:route": "node --env-file-if-exists=.env scripts/route.js",
-    "whatsapp:local-status": "node --env-file-if-exists=.env scripts/local-status.js"
+    "whatsapp:local-status": "node --env-file-if-exists=.env scripts/local-status.js",
+    "dashboard:preview": "node scripts/dashboard-preview.js",
+    "whatsapp:aws-cutover": "node --env-file-if-exists=.env scripts/aws-whatsapp-cutover.js"
   }
 }

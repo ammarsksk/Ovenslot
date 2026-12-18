@@ -1,0 +1,42 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OvenSlot · Bakery dashboard</title>
+  <link rel="stylesheet" href="/dashboard/style.css">
+  <script type="module" src="/dashboard/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/dashboard"><span class="brand-icon" aria-hidden="true">O</span><span>OvenSlot</span></a>
+    <div class="top-right"><span id="connection" class="connection" role="status">Connecting</span><button id="logout" class="quiet" hidden>Sign out</button></div>
+  </header>
+  <main>
+    <section id="signin" class="signin panel" hidden>
+      <h1>Bakery dashboard</h1>
+      <p>Sign in to manage batches, customer orders, and pickup updates.</p>
+      <button id="login" class="primary">Sign in</button>
+      <p id="auth-error" role="alert"></p>
+    </section>
+    <div id="workspace" hidden>
+      <div class="intro">
+        <div><p id="bakery-name" class="overline"></p><h1>Bakery dashboard</h1><p id="day-label" class="lede"></p></div>
+        <div class="actions"><label for="date">Working date</label><input id="date" type="date"><button id="refresh" class="quiet">Refresh</button></div>
+      </div>
+      <nav class="tabs" aria-label="Bakery dashboard">
+        <button type="button" data-tab="board" aria-current="page">Daily board</button>
+        <button type="button" data-tab="kitchen">Kitchen setup</button>
+        <button type="button" data-tab="requests">Customer requests</button>
+      </nav>
+      <p id="alert" class="alert" role="status" hidden></p>
+      <div id="content" aria-busy="true"></div>
+    </div>
+  </main>
+  <dialog id="dialog">
+    <div class="dialog-inner"><div class="dialog-head"><h2 id="dialog-title"></h2><button id="close-dialog" class="quiet" aria-label="Close">Close</button></div>
+    <div id="dialog-content"></div><p id="dialog-alert" class="error" role="alert"></p></div>
+  </dialog>
+</body>
+</html>
