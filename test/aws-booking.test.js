@@ -16,7 +16,7 @@ const details = { name: 'Mira Shah', customerAddress: '18 Park Road, Bandra, Mum
 const a = '919200000001';
 const b = '919200000002';
 
-async function fixture({ capacity = 3, priorityReserve = 1, date = day } = {}) {
+async function fixture({ capacity = 3, date = day } = {}) {
     let now = timeOn(priorDay, '09:00');
     let sequence = 0;
     const runId = () => String(++sequence);
@@ -26,10 +26,10 @@ async function fixture({ capacity = 3, priorityReserve = 1, date = day } = {}) {
     const baker = bakerService(store, service, clock);
     const action = (action, data) => baker.run(action, { date, requestId: runId(), ...data }, 'test-baker');
     const request = (action, phone, data) => service.booking(action, inputs(phone, { requestId: runId(), ...data }));
-    await action('settings', { bookingOpen: true, priorityFee: 10000, address: '10 Main Road', priorityRelease: 60 });
-    await action('batch', { start: '11:00', product: 'butter-cookies', capacity, priorityReserve });
+    await action('settings', { bookingOpen: true, priorityFee: 10000, address: '10 Main Road' });
+    await action('capacity', { limit: capacity });
     const option = async (phone, data = {}) => (await request('options', phone, {
-        items: [cookie()], pickupAt: timeOn(date, '13:00'), ...data,
+        items: [cookie()], date, ...data,
     })).options[0];
     const reserve = async (phone, data) => {
         const available = await option(phone, data);
@@ -57,50 +57,25 @@ const choose = (response, type) => {
         .find(x => x.id.split(':').slice(2).join(':').startsWith(type))?.id;
 };
 
-test('priority slots are protected, release on time, and never displace confirmed orders', async () => {
-    const f = await fixture({ capacity: 3, priorityReserve: 1 });
-    const normal = await f.reserve(a, { items: [cookie(2)] });
-    assert.equal(normal.result, 'confirmed');
-    assert.equal(await f.option(b), undefined);
-    const rush = await f.reserve(b, { kind: 'priority', earliest: true, pickupAt: timeOn(day, '00:00') });
-    assert.equal(rush.order.pickupAt, timeOn(day, '12:00'));
-    assert.equal(rush.order.total, 40000);
-    assert.equal((await f.request('orders', a)).orders[0].status, 'confirmed');
-    assert.equal((await f.action('dashboard')).batches[0].priorityUsed, 1);
-    await f.request('cancel', b, { orderId: rush.order.id, orderVersion: rush.order.version });
-    f.setTime(timeOn(day, '10:00'));
-    assert.equal((await f.reserve(b)).result, 'confirmed');
-    assert.equal((await f.action('dashboard')).batches[0].used, 3);
-});
-
 test('two independent requests cannot both confirm the final spot', async () => {
-    const f = await fixture({ capacity: 1, priorityReserve: 0 });
+    const f = await fixture({ capacity: 1 });
     const [x, y] = await Promise.all([f.option(a), f.option(b)]);
     const outcomes = await Promise.all([
         f.request('confirm', a, { ...details, optionId: x.id }),
         f.request('confirm', b, { ...details, optionId: y.id }),
     ]);
     assert.deepEqual(outcomes.map(x => x.result).sort(), ['confirmed', 'unavailable']);
-    assert.equal((await f.action('dashboard')).batches[0].used, 1);
-});
-
-test('a delay preview becomes stale when a customer books an affected batch', async () => {
-    const f = await fixture({ priorityReserve: 0 });
-    const [batch] = (await f.action('dashboard')).batches;
-    const { previewToken } = await f.action('preview-delay', { id: batch.id, minutes: 45 });
-    await f.reserve(a);
-    await assert.rejects(f.action('delay', { id: batch.id, minutes: 45, previewToken }), { name: 'Conflict' });
-    assert.equal((await f.action('dashboard')).batches[0].startAt, batch.startAt);
+    assert.equal((await f.action('dashboard')).capacity.used, 1);
 });
 
 test('the baker can cancel an order after baking begins without reopening used oven capacity', async () => {
-    const f = await fixture({ priorityReserve: 0 });
+    const f = await fixture();
     const { order } = await f.reserve(a);
     await f.action('status', { id: order.id, status: 'baking', version: order.version });
     const current = (await f.action('dashboard')).orders[0];
     assert.equal((await f.request('cancel', a, { orderId: order.id, orderVersion: current.version })).result, 'stale_order');
     assert.equal((await f.action('status', { id: order.id, status: 'cancelled', version: current.version })).result, 'cancelled');
-    assert.equal((await f.action('dashboard')).batches[0].used, 1);
+    assert.equal((await f.action('dashboard')).capacity.used, 1);
 });
 
 test('Cognito-backed deployment looks up approved utility templates before sending outside the service window', async () => {
@@ -133,19 +108,15 @@ async function bag(f, phone, item = 'butter-cookies', quantity = 1) {
     let flow = await f.chat(phone, 'one cake tomorrow at 5 PM');
     assert.match(headerOf(flow), /Main menu/);
     flow = await tap(f, phone, flow, 'start');
+    if (choose(flow, 'wait-start')) flow = await tap(f, phone, flow, 'wait-start');
     flow = await tap(f, phone, flow, 'product:' + item);
     return tap(f, phone, flow, 'qty:' + quantity);
 }
-async function toCheckout(f, phone, kind = 'standard', time = '13:00', cart) {
+async function toCheckout(f, phone, kind = 'standard', date = day, cart) {
     let flow = cart || await bag(f, phone);
-    if (!headerOf(flow).includes('Pickup type')) flow = await tap(f, phone, flow, 'types');
+    if (!headerOf(flow).includes('Booking type')) flow = await tap(f, phone, flow, 'types');
     flow = await tap(f, phone, flow, 'days:' + kind);
-    flow = await tap(f, phone, flow, 'times:' + kind + ':' + day);
-    const target = 'quote:' + kind + ':' + timeOn(day, time);
-    for (let page = 1; !choose(flow, target) && page < 12; page++) {
-        flow = await tap(f, phone, flow, 'times:' + kind + ':' + day + ':' + page);
-    }
-    return tap(f, phone, flow, target);
+    return tap(f, phone, flow, 'quote:' + kind + ':' + date);
 }
 
 async function addDetails(f, phone, flow) {
@@ -162,12 +133,11 @@ async function toReview(f, phone, ...args) {
 }
 test('checkout requires customer details, then order changes and cancellation use buttons', async () => {
     const f = await fixture();
-    await f.action('batch', { start: '13:30', product: 'plum-cake', capacity: 3, priorityReserve: 1 });
     let flow = await bag(f, a, 'butter-cookies', 2);
     flow = await tap(f, a, flow, 'catalog:0');
     flow = await tap(f, a, flow, 'product:plum-cake');
     flow = await tap(f, a, flow, 'qty:1');
-    const review = await toReview(f, a, 'priority', '17:00', flow);
+    const review = await toReview(f, a, 'priority', day, flow);
     assert.match(review.text, /2 x Butter cookies/);
     assert.match(review.text, /1 x 1 kg plum cake/);
     assert.match(review.text, /₹1,300/);
@@ -175,7 +145,7 @@ test('checkout requires customer details, then order changes and cancellation us
     assert.equal((await f.request('orders', a)).orders.length, 0);
     const confirmed = await tap(f, a, review, 'confirm-updates', 'same-tap');
     const order = (await f.request('orders', a)).orders[0];
-    assert.equal(order.pickupAt, timeOn(day, '17:00'));
+    assert.equal(order.date, day);
     assert.equal(order.fee, 10000);
     assert.match(confirmed.text, /10 Main Road/);
     assert.match(confirmed.text, /confirmed/i);
@@ -185,19 +155,20 @@ test('checkout requires customer details, then order changes and cancellation us
     assert.equal(f.sent.length, sent);
     assert.equal((await f.request('orders', b)).orders.length, 0);
 
+    await f.action('capacity', { date: priorDay, limit: 1 });
     const changing = await tap(f, a, confirmed, 'change:');
-    const changedReview = await toReview(f, a, 'priority', '18:00', changing);
+    const changedReview = await toReview(f, a, 'priority', priorDay, changing);
     assert.match(changedReview.text, /stays in place/);
-    assert.equal((await f.request('orders', a)).orders[0].pickupAt, order.pickupAt);
+    assert.equal((await f.request('orders', a)).orders[0].date, order.date);
     const changed = await tap(f, a, changedReview, 'confirm');
-    assert.equal((await f.request('orders', a)).orders[0].pickupAt, timeOn(day, '18:00'));
+    assert.equal((await f.request('orders', a)).orders[0].date, priorDay);
 
     const cancellation = await tap(f, a, changed, 'cancel:');
     assert.match(cancellation.text, /keep your booking/);
     await tap(f, a, cancellation, 'cancel-confirm');
-    const board = await f.action('dashboard');
+    const board = await f.action('dashboard', { date: priorDay });
     assert.equal(board.orders[0].status, 'cancelled');
-    assert.equal(board.batches.reduce((n, batch) => n + batch.used, 0), 0);
+    assert.equal(board.capacity.used, 0);
 });
 
 test('typing, forged text IDs, and buttons from an earlier screen do not fill fields', async () => {
@@ -216,49 +187,20 @@ test('typing, forged text IDs, and buttons from an earlier screen do not fill fi
     assert.doesNotMatch(stale.text, /2 x Butter cookies/);
 });
 
-test('earliest pickup compares standard against the faster priority opening and shows both totals', async () => {
-    const f = await fixture({ capacity: 1, priorityReserve: 1 });
-    await f.action('batch', { start: '14:00', product: 'butter-cookies', capacity: 1, priorityReserve: 0 });
-    const cart = await bag(f, a);
-    let flow = await tap(f, a, cart, 'types');
-    flow = await tap(f, a, flow, 'earliest');
-    assert.match(flow.text, /soonest pickup is Priority/);
-    const standard = actionId(flow, 'quote:standard:');
-    const priority = actionId(flow, 'quote:priority:');
-    assert.ok(Number(standard.split(':').at(-1)) > Number(priority.split(':').at(-1)));
-    const review = await addDetails(f, a, await f.chat(a, priority));
-    assert.match(review.text, /Priority fee: ₹100/);
-    assert.match(review.text, /Total: ₹400/);
-});
-
-test('closing a batch in the baker dashboard changes dates on the very next interaction', async () => {
-    const f = await fixture({ priorityReserve: 0 });
-    const cart = await bag(f, a);
-    const types = await tap(f, a, cart, 'types');
-    const dates = await tap(f, a, types, 'days:standard');
-    const [batch] = (await f.action('dashboard')).batches;
-    await f.action('batch', { id: batch.id, close: true });
-    const lost = await tap(f, a, dates, 'times:standard');
-    assert.match(lost.text, /schedule changed/);
-    assert.match(lost.text, /no standard openings/);
-    assert.equal(choose(lost, 'quote:'), undefined);
-});
-
 test('a stale price is never confirmed and the customer can choose again', async () => {
-    const f = await fixture({ priorityReserve: 0 });
+    const f = await fixture();
     const review = await toReview(f, a, 'priority');
     assert.match(review.text, /₹400/);
     await f.action('settings', { priorityFee: 15000 });
     const refresh = await tap(f, a, review, 'confirm');
     assert.match(refresh.text, /price changed/);
     assert.equal((await f.request('orders', a)).orders.length, 0);
-    const times = await tap(f, a, refresh, 'times:priority');
-    const fresh = await tap(f, a, times, 'quote:priority:' + timeOn(day, '13:00'));
+    const fresh = await tap(f, a, refresh, 'quote:priority:' + day);
     assert.match(fresh.text, /₹450/);
 });
 
 test('waitlist enrolment, opt-in and acceptance use buttons after a cancellation opens space', async () => {
-    const f = await fixture({ capacity: 1, priorityReserve: 0 });
+    const f = await fixture({ capacity: 1 });
     const occupied = await f.reserve(a);
     let flow = await bag(f, b);
     flow = await tap(f, b, flow, 'types');
@@ -282,31 +224,8 @@ test('waitlist enrolment, opt-in and acceptance use buttons after a cancellation
     assert.equal((await f.request('orders', b)).orders[0].status, 'confirmed');
 });
 
-test('a priority-related delay is visible in order details and notifies the opted-in customer', async () => {
-    const f = await fixture({ priorityReserve: 0 });
-    const review = await toReview(f, a, 'standard', '12:00');
-    const confirmation = await tap(f, a, review, 'confirm-updates');
-    const [order] = (await f.request('orders', a)).orders;
-    const [batch] = (await f.action('dashboard')).batches;
-    const preview = await f.action('preview-delay', { id: batch.id, minutes: 90, reason: 'priority' });
-    assert.equal(preview.customers[0].proposedAt, timeOn(day, '13:30'));
-    await f.action('delay', { id: batch.id, minutes: 90, reason: 'priority', previewToken: preview.previewToken });
-    assert.equal((await f.request('orders', a)).orders[0].pickupAt, order.pickupAt);
-    const status = await tap(f, a, confirmation, 'order:');
-    assert.match(status.text, /Proposed pickup/);
-    const messages = [];
-    await sendDueNotices({ store: f.store, service: f.service, now: f.clock(),
-        deliver: async (_address, payload) => { messages.push(payload); return 'delay'; },
-    });
-    assert.equal(messages.length, 1);
-    assert.match(messages[0].interactive.body.text, /priority batch/);
-    const result = await f.chat(a, messages[0].interactive.action.buttons[0].reply.id);
-    assert.match(result.text, /revised pickup is confirmed/);
-    assert.equal((await f.action('dashboard')).orders[0].pickupAt, timeOn(day, '13:30'));
-});
-
 test('ready updates use a quick reply in-session and an approved template after the session', async () => {
-    const f = await fixture({ priorityReserve: 0 });
+    const f = await fixture();
     const review = await toReview(f, a);
     await tap(f, a, review, 'confirm-updates');
     const [order] = (await f.request('orders', a)).orders;
@@ -316,50 +235,17 @@ test('ready updates use a quick reply in-session and an approved template after 
     f.setTime(f.clock() + 25 * 60 * minute);
     const payloads = [];
     await sendDueNotices({ store: f.store, service: f.service, now: f.clock(),
-        templates: { ready_early: { name: 'ovenslot_ready_early_v2', language: 'en' } },
+        templates: { ready: { name: 'ovenslot_ready_v2', language: 'en' } },
         deliver: async (_address, payload) => { payloads.push(payload); return 'ready'; },
     });
     assert.equal(payloads.length, 1);
     assert.equal(payloads[0].type, 'template');
-    assert.equal(payloads[0].template.name, 'ovenslot_ready_early_v2');
+    assert.equal(payloads[0].template.name, 'ovenslot_ready_v2');
     assert.ok(payloads[0].template.components.some(component => component.type === 'button'));
-});
-
-test('oven count controls parallel batches and working hours immediately hide ineligible pickups', async () => {
-    const f = await fixture({ priorityReserve: 0 });
-    await assert.rejects(f.action('batch', { start: '11:00', oven: 1, product: 'plum-cake' }), /overlaps/);
-    await f.action('settings', { ovenCount: 2 });
-    await f.action('batch', { start: '11:00', oven: 2, product: 'plum-cake', capacity: 2 });
-    assert.deepEqual((await f.action('dashboard')).batches.map(x => x.oven), [1, 2]);
-    const view = await f.request('browse', a, { items: [cake(), cookie()], date: day });
-    assert.ok(view.times.length);
-    await assert.rejects(f.action('settings', { ovenCount: 1 }), /Move or close/);
-    await f.action('settings', { open: '12:00' });
-    assert.equal((await f.request('browse', a, { items: [cake(), cookie()], date: day })).times.length, 0);
-    assert.ok((await f.action('dashboard')).batches.every(batch => !batch.available));
-});
-
-
-test('date and time menus are paginated within WhatsApp limits and skip closures', async () => {
-    const f = await fixture({ priorityReserve: 0 });
-    await f.action('settings', { closedDates: ['2031-12-26'] });
-    for (const date of ['2031-12-25', '2031-12-27', '2031-12-28', '2031-12-29', '2031-12-30', '2031-12-31']) {
-        await f.action('batch', { date, start: '11:00', product: 'butter-cookies' });
-    }
-    const cart = await bag(f, a);
-    const types = await tap(f, a, cart, 'types');
-    const dates = await tap(f, a, types, 'days:standard');
-    const more = await tap(f, a, dates, 'days:standard:1');
-    assert.ok(choose(more, 'times:standard:2031-12-31'));
-    assert.equal(choose(more, 'times:standard:2031-12-26'), undefined);
-    const times = await tap(f, a, more, 'times:standard:2031-12-31');
-    assert.ok(choose(times, 'times:standard:2031-12-31:1'));
-    assert.ok(choices(times).sections[0].rows.length <= 10);
 });
 
 test('adding and removing other items updates the basket before a capacity check', async () => {
     const f = await fixture();
-    await f.action('batch', { start: '13:30', product: 'plum-cake' });
     let flow = await bag(f, a);
     flow = await tap(f, a, flow, 'catalog:0');
     flow = await tap(f, a, flow, 'product:plum-cake');
@@ -368,14 +254,14 @@ test('adding and removing other items updates the basket before a capacity check
     flow = await tap(f, a, flow, 'edit:plum-cake');
     flow = await tap(f, a, flow, 'remove:plum-cake');
     assert.doesNotMatch(flow.text, /cake/);
-    const final = await toReview(f, a, 'standard', '13:00', flow);
+    const final = await toReview(f, a, 'standard', day, flow);
     await tap(f, a, final, 'confirm');
     assert.deepEqual((await f.request('orders', a)).orders[0].items.map(row => row.product), ['butter-cookies']);
 });
 
 test('a manual booking is immediately reflected in WhatsApp and shares the capacity limit', async () => {
-    const f = await fixture({ capacity: 1, priorityReserve: 0 });
-    const terms = { phone: '+' + a, items: [cookie()], pickupAt: timeOn(day, '13:00'), name: 'A Customer' };
+    const f = await fixture({ capacity: 1 });
+    const terms = { phone: '+' + a, items: [cookie()], date: day, name: 'A Customer' };
     const [option] = (await f.action('manual-options', terms)).options;
     await f.action('manual-confirm', { ...terms, optionId: option.id });
     assert.equal(await f.option(b), undefined);
@@ -383,32 +269,6 @@ test('a manual booking is immediately reflected in WhatsApp and shares the capac
     const list = await tap(f, a, menu, 'orders');
     const detail = await tap(f, a, list, 'order:');
     assert.match(detail.text, /Status: Confirmed/);
-});
-
-test('a refused delay keeps the original booking and its response is visible to the baker', async () => {
-    const f = await fixture({ priorityReserve: 0 });
-    const review = await toReview(f, a, 'standard', '12:00');
-    const confirmation = await tap(f, a, review, 'confirm');
-    const [batch] = (await f.action('dashboard')).batches;
-    await f.action('delay', { id: batch.id, minutes: 60 });
-    const current = await tap(f, a, confirmation, 'order:');
-    const declined = await tap(f, a, current, 'decline-delay:');
-    assert.match(declined.text, /you declined/);
-    const [order] = (await f.action('dashboard')).orders;
-    assert.equal(order.pickupAt, timeOn(day, '12:00'));
-    assert.equal(order.proposal.declined, true);
-});
-
-test('an oven delay changes batches in its own oven only', async () => {
-    const f = await fixture({ priorityReserve: 0 });
-    await f.action('settings', { ovenCount: 2 });
-    await f.action('batch', { start: '11:00', product: 'butter-cookies', oven: 2 });
-    const after = await f.action('dashboard');
-    const first = after.batches.find(row => row.oven === 1);
-    const second = after.batches.find(row => row.oven === 2);
-    const changes = await f.action('delay', { id: first.id, minutes: 30 });
-    assert.deepEqual(changes.shifted.map(row => row.id), [first.id]);
-    assert.equal((await f.action('dashboard')).batches.find(row => row.id === second.id).startAt, second.startAt);
 });
 
 test('greetings on a paused bakery still expose order history and button-based help', async () => {
@@ -425,9 +285,9 @@ test('greetings on a paused bakery still expose order history and button-based h
 });
 
 
-test('every baker status transition produces an ordered update, including ready before pickup', async () => {
-    const f = await fixture({ priorityReserve: 0 });
-    const review = await toReview(f, a, 'standard', '13:00');
+test('every baker status transition produces an ordered update, including a date-only ready message', async () => {
+    const f = await fixture();
+    const review = await toReview(f, a, 'standard', day);
     const confirmation = await tap(f, a, review, 'confirm-updates');
     const [booked] = (await f.action('dashboard')).orders;
     const events = [];
@@ -441,8 +301,8 @@ test('every baker status transition produces an ordered update, including ready 
     await f.action('status', { id: booked.id, status: 'ready', version: current.version });
     await flush();
     assert.match(events[0], /started preparing/);
-    assert.match(events[1], /ready early/);
-    assert.match(events[1], /original pickup time still stands/);
+    assert.match(events[1], /ready for pickup/);
+    assert.doesNotMatch(events[1], /early|IST|[0-9]:[0-9]/);
     [current] = (await f.action('dashboard')).orders;
     await f.action('status', { id: booked.id, status: 'collected', version: current.version });
     await flush();
@@ -455,7 +315,7 @@ test('every baker status transition produces an ordered update, including ready 
 
 test('rapid transitions are all delivered without claiming an old pickup is still ready', async () => {
     const f = await fixture();
-    const review = await toReview(f, a, 'standard', '13:00');
+    const review = await toReview(f, a, 'standard', day);
     await tap(f, a, review, 'confirm-updates');
     for (const status of ['baking', 'ready', 'no-show']) {
         const [order] = (await f.action('dashboard')).orders;
@@ -473,7 +333,7 @@ test('rapid transitions are all delivered without claiming an old pickup is stil
 
 test('baker cancellations and later refund changes send the amount, method and reference recorded by the baker', async () => {
     const f = await fixture();
-    const review = await toReview(f, a, 'standard', '13:00');
+    const review = await toReview(f, a, 'standard', day);
     const confirmed = await tap(f, a, review, 'confirm-updates');
     let [order] = (await f.action('dashboard')).orders;
     await assert.rejects(f.action('status', { id: order.id, status: 'cancelled', version: order.version,
@@ -499,7 +359,7 @@ test('baker cancellations and later refund changes send the amount, method and r
 
 test('customer cancellations explain pay at pickup and do not claim to issue a refund', async () => {
     const f = await fixture();
-    const review = await toReview(f, a, 'standard', '13:00');
+    const review = await toReview(f, a, 'standard', day);
     const confirmed = await tap(f, a, review, 'confirm');
     const cancellation = await tap(f, a, confirmed, 'cancel:');
     const result = await tap(f, a, cancellation, 'cancel-confirm');
@@ -510,7 +370,7 @@ test('customer cancellations explain pay at pickup and do not claim to issue a r
 
 test('a missing approval keeps the out-of-window update queued for retry', async () => {
     const f = await fixture();
-    const review = await toReview(f, a, 'standard', '13:00');
+    const review = await toReview(f, a, 'standard', day);
     await tap(f, a, review, 'confirm-updates');
     const [order] = (await f.action('dashboard')).orders;
     f.setTime(f.clock() + 25 * 60 * minute);
@@ -534,7 +394,7 @@ test('contact details are required by the booking service and invalid input neve
     for (const input of [{}, { name: 'Alice' }, { ...details, name: '123' }, { ...details, customerAddress: '  ' }]) {
         await assert.rejects(f.request('confirm', a, { ...input, optionId: quote.id }), { status: 400 });
     }
-    assert.equal((await f.action('dashboard')).batches[0].used, 0);
+    assert.equal((await f.action('dashboard')).capacity.used, 0);
 });
 
 test('WhatsApp validates, reviews and corrects personal details without changing the pickup or message destination', async () => {
@@ -576,39 +436,44 @@ test('WhatsApp validates, reviews and corrects personal details without changing
     const current = (await f.action('dashboard')).orders[0];
     assert.equal(current.customerAddress, details.customerAddress);
     assert.equal(current.contact, a);
-    assert.equal(current.pickupAt, order.pickupAt);
-    assert.equal((await f.action('dashboard')).batches[0].used, 1);
+    assert.equal(current.date, order.date);
+    assert.equal((await f.action('dashboard')).capacity.used, 1);
 });
 
-test('expired quotes keep contact details for the next time selection without booking', async () => {
+test('expired quotes keep contact details for the next day selection without booking', async () => {
     const f = await fixture();
     const review = await toReview(f, a);
     f.setTime(timeOn(priorDay, '09:11'));
     const dates = await tap(f, a, review, 'confirm');
-    const times = await tap(f, a, dates, 'times:standard');
-    const refreshed = await tap(f, a, times, 'quote:standard:');
+    const refreshed = await tap(f, a, dates, 'quote:standard:' + day);
     assert.match(refreshed.text, /Mira Shah/);
     assert.match(refreshed.text, /18 Park Road/);
     assert.equal((await f.action('dashboard')).orders.length, 0);
 });
 
-test('dashboard distinguishes reserved units, booked priority units and released capacity', async () => {
-    const f = await fixture({ capacity: 3, priorityReserve: 2 });
-    const summary = async () => (await f.action('dashboard')).batches[0];
-    assert.equal((await summary()).priorityHeld, 2);
-    assert.equal((await summary()).reserveUntil, timeOn(day, '10:00'));
-    await f.reserve(a);
-    const rush = await f.reserve(b, { kind: 'priority' });
-    const mixed = await summary();
-    assert.equal(mixed.used - mixed.priorityUsed, 1);
-    assert.equal(mixed.priorityUsed, 1);
-    assert.equal(mixed.priorityHeld, 1);
-    assert.equal(await f.option(a), undefined);
-    f.setTime(timeOn(day, '10:00'));
-    assert.equal((await summary()).priorityHeld, 0);
-    assert.ok(await f.option(a));
-    assert.equal((await f.request('orders', b)).orders[0].pickupAt, rush.order.pickupAt);
-    f.setTime(timeOn(day, '11:00'));
-    assert.equal((await summary()).started, true);
-    assert.equal(await f.option(a), undefined);
+test('a customer can disable updates after confirmation without losing the order', async () => {
+    const f = await fixture();
+    const review = await toReview(f, a);
+    assert.match(review.text, /WhatsApp order updates/);
+    const receipt = await tap(f, a, review, 'confirm-updates');
+    const list = await tap(f, a, receipt, 'orders');
+    const preferences = await tap(f, a, list, 'updates');
+    await tap(f, a, preferences, 'updates-off');
+    for (const status of ['baking', 'ready']) {
+        const [order] = (await f.action('dashboard')).orders;
+        await f.action('status', { id: order.id, status, version: order.version });
+    }
+    await sendDueNotices({ store: f.store, service: f.service, now: f.clock(), deliver: () => assert.fail('opted out') });
+    assert.equal((await f.request('orders', a)).orders[0].status, 'ready');
+    assert.ok((await f.store.list('NOTICE#')).every(event => event.state === 'skipped'));
+});
+
+test('a stale dashboard cannot overwrite a newer limit and a lower limit invalidates an unconfirmed quote', async () => {
+    const f = await fixture();
+    const { capacity } = await f.action('dashboard');
+    const quote = await f.option(a);
+    await f.action('capacity', { limit: 0, version: capacity.version });
+    await assert.rejects(f.action('capacity', { limit: 20, version: capacity.version }), { name: 'Conflict' });
+    assert.equal((await f.request('confirm', a, { optionId: quote.id, ...details })).result, 'unavailable');
+    assert.equal((await f.action('dashboard')).capacity.used, 0);
 });

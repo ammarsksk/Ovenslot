@@ -1,7 +1,7 @@
 
 import { customerMessage } from './customer.js';
 import { Conflict } from './store.js';
-import { day, formatTime, minute, money } from './kitchen.js';
+import { day, formatTime, minute, money, timeOn } from './kitchen.js';
 import { epoch, hash, orderKey, put, waitKey } from './records.js';
 import { refundText } from './refunds.js';
 
@@ -74,19 +74,21 @@ const statusLine = { confirmed: 'Confirmed', baking: 'Baking', ready: 'Ready for
 
 function makeNotice(item, order) {
     const id = item.orderId;
-    const when = Number.isFinite(item.pickupAt) ? formatTime(item.pickupAt) + ' IST' : '';
+    const when = item.date ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' })
+        .format(timeOn(item.date, '12:00')) : Number.isFinite(item.pickupAt) ? formatTime(item.pickupAt) : '';
     const orderLink = [noticeButton('order', 'View order', id)];
     const helpLink = [noticeButton('help', 'Get help')];
     switch (item.kind) {
     case 'ready': {
-        const early = item.createdAt < item.pickupAt;
-        const current = order?.status === 'ready' && order.pickupAt === item.pickupAt;
+        const early = !item.date && item.createdAt < item.pickupAt;
+        const current = order?.status === 'ready' && order.date === item.date && order.pickupAt === item.pickupAt;
         const title = current ? (early ? 'Your order is ready early.' : 'Your order is ready for pickup.') :
             'Your order was marked ready. Latest status: ' + (statusLine[order?.status] || 'Open your order') + '.';
-        const pickup = current ? 'Scheduled pickup: ' + when + (early ? '. Your original pickup time still stands.' : '.') :
+        const pickup = current && item.date ? 'Pickup day: ' + when + '. Show your order number at the bakery.' :
+            current ? 'Scheduled pickup: ' + when + (early ? '. Your original pickup time still stands.' : '.') :
             'Open your order for the latest pickup details.';
         return { text: title + '\n\nOrder: ' + id + '\n' + pickup + '\n\nNext: View your order.',
-            detail: title + ' ' + pickup, buttons: orderLink,
+            detail: current && item.date ? when : title + ' ' + pickup, buttons: orderLink,
             templateKind: current ? (early ? 'ready_early' : 'ready') : 'status' };
     }
     case 'status': {
@@ -98,7 +100,7 @@ function makeNotice(item, order) {
         })[item.orderStatus] || 'Your order status was updated.';
         const latest = order?.status !== item.orderStatus && statusLine[order?.status] ?
             ' Latest status: ' + statusLine[order.status] + '.' : '';
-        const pickup = ['confirmed', 'baking'].includes(item.orderStatus) && !latest ? ' Scheduled pickup: ' + when + '.' : '';
+        const pickup = ['confirmed', 'baking'].includes(item.orderStatus) && !latest ? (item.date ? ' Pickup day: ' : ' Scheduled pickup: ') + when + '.' : '';
         const details = lead + pickup + latest;
         return { text: 'Order: ' + id + '\n' + details + '\n\nNext: View your order for details.', detail: details, buttons: orderLink };
     }
@@ -118,7 +120,7 @@ function makeNotice(item, order) {
         detail: item.text.replace(/\s+/g, ' '), buttons: helpLink };
     case 'delay': {
         const reason = item.reason || 'The kitchen is running late.';
-        const proposed = item.proposedAt && formatTime(item.proposedAt) + ' IST';
+        const proposed = item.proposedAt && formatTime(item.proposedAt);
         return proposed ? {
             text: reason + '\n\nOrder: ' + id + '\nCurrent pickup: ' + when + '\nProposed pickup: ' + proposed +
                 '\n\nNext: Accept or decline the proposed time.',

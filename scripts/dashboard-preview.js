@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { bakerService } from '../src/aws/baker.js';
 import { failure, json, staticPage } from '../src/aws/http.js';
-import { day, localDay, timeOn } from '../src/aws/kitchen.js';
+import { day, localDay } from '../src/aws/kitchen.js';
 import { bakeryService } from '../src/aws/service.js';
 import { memoryStore } from '../src/aws/store.js';
 
@@ -13,13 +13,9 @@ const baker = bakerService(store, service);
 const actor = 'local-preview';
 await baker.run('settings', { requestId: 'demo-settings', bookingOpen: true, priorityFee: 10000,
     name: 'OvenSlot Bakery', address: '10 Baker Street' }, actor);
-await baker.run('batch', { requestId: 'demo-batch', date: tomorrow, start: '11:00',
-    product: 'butter-cookies', capacity: 3, priorityReserve: 1 }, actor);
-await baker.run('batch', { requestId: 'demo-batch-2', date: tomorrow, start: '12:00',
-    product: 'plum-cake', capacity: 4, priorityReserve: 1 }, actor);
-const pickupAt = timeOn(tomorrow, '16:30');
+await baker.run('capacity', { requestId: 'demo-limit', date: tomorrow, limit: 4 }, actor);
 const terms = { phone: '919200000001', name: 'Demo pickup', customerAddress: '12 Pine Lane, Mumbai', items: [{ product: 'plum-cake', quantity: 1 }],
-    pickupAt, kind: 'standard' };
+    date: tomorrow, kind: 'standard' };
 const { options } = await baker.run('manual-options', terms, actor);
 await baker.run('manual-confirm', { ...terms, optionId: options[0].id, requestId: 'demo-order' }, actor);
 

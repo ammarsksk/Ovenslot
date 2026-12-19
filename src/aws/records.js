@@ -34,7 +34,7 @@ export function notice(kind, order, now, detail = {}) {
     const id = randomUUID();
     return put('NOTICE#' + id, {
         id, kind, orderId: order.id, customerId: order.customerId, address: order.address,
-        pickupAt: order.pickupAt, due: now, state: 'pending', createdAt: now, orderVersion: order.v ?? 0,
+        date: order.date, pickupAt: order.pickupAt, due: now, state: 'pending', createdAt: now, orderVersion: order.v ?? 0,
         expiresAt: epoch(now + 14 * day), ...detail,
     });
 }

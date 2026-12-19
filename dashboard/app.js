@@ -7,12 +7,12 @@ const ist = 'Asia/Kolkata';
 const clock = new Intl.DateTimeFormat('en-IN', { timeZone: ist, hour: 'numeric', minute: '2-digit' });
 const fullTime = new Intl.DateTimeFormat('en-IN', { timeZone: ist, dateStyle: 'medium', timeStyle: 'short' });
 const dateFormat = new Intl.DateTimeFormat('en-CA', { timeZone: ist, year: 'numeric', month: '2-digit', day: '2-digit' });
-const inputTime = new Intl.DateTimeFormat('en-GB', { timeZone: ist, hour: '2-digit', minute: '2-digit' });
+const dayLabel = day => new Intl.DateTimeFormat('en-IN', { timeZone: ist, dateStyle: 'medium' }).format(new Date(day + 'T12:00:00+05:30'));
 const price = paise => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format((paise || 0) / 100);
 const date = $('date');
 const content = $('content');
 const dialog = $('dialog');
-const state = { tab: 'board', search: '', filter: 'active', past: false };
+const state = { tab: 'board', search: '', filter: 'active' };
 const callback = location.origin + '/dashboard';
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 
@@ -63,7 +63,7 @@ function signIn(message = '') {
     clearInterval(state.poll);
     state.snapshot = null;
     state.data = null;
-    Object.assign(state, { tab: 'board', search: '', filter: 'active', past: false });
+    Object.assign(state, { tab: 'board', search: '', filter: 'active' });
     state.latest = null;
     state.loading = false;
     $('alert').hidden = $('feedback').hidden = true;
@@ -106,7 +106,7 @@ const finished = order => ['cancelled', 'collected', 'no-show'].includes(order.s
 const matches = (order, filter) => ({
     priority: order.kind === 'priority', standard: order.kind !== 'priority',
     active: !finished(order), ready: order.status === 'ready', closed: finished(order),
-    attention: order.atRisk && !finished(order) || order.refund?.status === 'pending', all: true,
+    attention: (order.atRisk || order.checkNow) && !finished(order) || order.refund?.status === 'pending', all: true,
 })[filter];
 const filters = { active: 'Active', ready: 'Ready', priority: 'Priority', standard: 'Standard', attention: 'Needs attention', closed: 'Closed', all: 'All orders' };
 
@@ -126,20 +126,34 @@ function filterOrders() {
         'No active pickups. Choose Closed to see past orders.' : 'No orders in this group.';
 }
 
-function board({ batches, orders, setup }) {
+function task(order) {
+    if (order.status === 'ready') return 'Hand over';
+    if (finished(order)) return 'Closed';
+    if (order.status === 'baking') return order.checkNow ? 'Check now' : 'Baking now';
+    return order.position === 1 ? '#1 · Next' : '#' + order.position;
+}
+
+function estimate(order) {
+    if (!order.ready) return order.pickupAt ? 'Pickup ' + clock.format(order.pickupAt) : '';
+    const timing = order.status === 'baking' ? 'Check ' + clock.format(order.ready) :
+        'Start ' + clock.format(order.start) + ' · Est. ' + clock.format(order.ready);
+    return timing + (order.pickupAt ? ' · Pickup ' + clock.format(order.pickupAt) : '');
+}
+
+function board({ capacity, orders, setup }) {
     const booked = orders.filter(x => x.status !== 'cancelled');
     const collected = booked.filter(x => x.status === 'collected').length;
     const rows = orders.map(order => '<article class="order"><div><strong>' +
         escape(order.name || (order.contact ? '+' + order.contact : 'Customer')) + '</strong><span class="sub">' +
         escape(order.id) + '</span></div><div class="products">' + itemList(order.items) +
-        '<span class="sub">' + price(order.total) + '</span></div><div><strong>' + clock.format(order.pickupAt) +
-        '</strong>' + '<span class="sub">' + bookingBadge(order.kind) + '</span>' +
+        '<span class="sub">' + price(order.total) + '</span></div><div><strong>' + task(order) +
+        '</strong><span class="sub">' + estimate(order) + '</span>' + '<span class="sub">' + bookingBadge(order.kind) + '</span>' +
         '</div><div>' + chip(statusLabel(order.status), ['ready', 'collected'].includes(order.status) ? 'ok' :
             order.status === 'cancelled' || order.status === 'no-show' ? 'risk' : order.status === 'baking' ? 'baking' : '') +
-        (order.atRisk && !finished(order) ? chip(order.proposal?.declined ? 'Time declined' : 'Pickup delay', 'risk') : '') +
+        (order.atRisk && !finished(order) ? chip(order.proposal?.declined ? 'Time declined' : 'Runs late', 'risk') : '') +
         (order.refund?.status === 'pending' ? chip('Refund pending', 'risk') : '') +
         '</div>' + button(finished(order) ? 'Details' : 'Manage', 'order', order.id) + '</article>').join('');
-    const list = '<div class="order headings" id="order-headings" aria-hidden="true"><span>Customer</span><span>Items</span><span>Pickup (IST)</span><span>Status</span></div>' +
+    const list = '<div class="order headings" id="order-headings" aria-hidden="true"><span>Customer</span><span>Items</span><span>Bake order (IST)</span><span>Status</span></div>' +
         rows + '<p id="no-results" class="empty" hidden></p>';
     const tools = '<div class="order-tools"><select id="group" aria-label="Filter orders">' +
         Object.entries(filters).map(([key, label]) => '<option value="' + key + '"' + (key === state.filter ? ' selected' : '') +
@@ -148,55 +162,89 @@ function board({ batches, orders, setup }) {
     const goal = booked.length ? '<div class="goal' + (collected === booked.length ? ' complete' : '') + '">' +
         sprite('star') + '<strong>' + collected + ' of ' + booked.length + ' collected</strong>' +
         progress(collected, booked.length, 'Orders collected') + '</div>' : '';
-    const unplanned = !batches.some(b => !b.closed && b.available);
+    const unplanned = !capacity.limit;
     const blank = '<div class="nothing">' + sprite('cookie') + '<h3>No pickups scheduled</h3>' +
-        (unplanned ? '<p>Schedule a batch to offer pickup times for this date.</p>' + button('Plan batches', 'batches') :
+        (unplanned ? '<p>Set a daily order limit to open this date.</p>' :
             '<p>New orders for this date will appear here.</p>') + '</div>';
     const attention = orders.filter(order => matches(order, 'attention')).length;
     return '<div class="stack">' + (!setup.bookingOpen ? '<div class="alert card-title">New bookings are paused.' +
         button('Review bookings', 'availability') + '</div>' : '') +
-        panel('Pickup orders', '', rows ? (attention ? '<div class="attention">' + button('Needs attention (' + attention + ')', 'attention') + '</div>' : '') + tools + list + goal : blank, button('Add phone order', 'manual', '', 'primary')) + '</div>';
+        panel('Baking queue', capacity.used + ' / ' + capacity.limit + ' booked · ' + capacity.label, rows ? (attention ? '<div class="attention">' + button('Needs attention (' + attention + ')', 'attention') + '</div>' : '') + tools + list + goal : blank, capacity.open && !capacity.full ? button('Add phone order', 'manual', '', 'primary') : button('Daily limits', 'days')) + '</div>';
 }
 
-function schedule({ batches, setup }) {
-    const reservation = batch => {
-        if (batch.closed || !batch.available) return '';
-        if (batch.started) return batch.finished ? 'Finished' : 'In progress';
-        if (!batch.priorityReserve) return 'Shared capacity';
-        if (batch.priorityHeld) {
-            const label = batch.priorityReserve === batch.capacity ? 'Priority only' : batch.priorityHeld + ' held for priority';
-            return label + ' until ' + clock.format(batch.reserveUntil);
-        }
-        return batch.priorityUsed >= batch.priorityReserve ? 'Priority reserve used' : 'Reserve released';
-    };
-    const rows = group => group.map(batch => {
-        const canEdit = !batch.closed && !batch.started;
-        const info = batch.closed ? 'Closed' : !batch.available ? 'Outside oven hours' : batch.used + ' / ' + batch.capacity + ' booked';
-        return '<article class="card-row bake"><div class="item">' + productIcon(product(batch.product)) + '<div><strong>' +
-            escape(product(batch.product)?.name || batch.product) + '</strong><span class="sub">Oven ' + batch.oven +
-            ' · ' + clock.format(batch.startAt) + ' – ' + clock.format(batch.ovenUntil) + '</span></div></div>' +
-            '<div>Ready ' + clock.format(batch.readyAt) +
-            '<span class="sub reserve">' + reservation(batch) + '</span>' +
-            '</div><div>' + chip(info, batch.closed ? '' : batch.available ? 'ok' : 'risk') +
-            (batch.closed || !batch.available ? '' : progress(batch.used, batch.capacity, 'Batch bookings')) + '</div>' +
-            '<div class="allocation"><span>Standard ' + (batch.used - batch.priorityUsed) + '</span>' +
-            '<span class="' + (batch.priorityUsed ? 'priority' : '') + '">Priority ' + batch.priorityUsed + '</span></div>' +
-            '<div class="actions">' + (canEdit ? (!batch.used ? button('Edit', 'batch', batch.id) : '') +
-                (batch.available ? button('Delay', 'delay', batch.id) : '') : '') + '</div></article>';
-    }).join('');
-    const upcoming = batches.filter(b => !b.closed && !b.finished);
-    const past = batches.filter(b => b.closed || b.finished);
-    return '<div class="stack">' + panel('Oven schedule', setup.open + ' – ' + setup.close + ' IST',
-        rows(upcoming) || empty(past.length ? 'No more batches scheduled.' : 'Add a batch to make pickup times available.'),
-        button('Add batch', 'batch', '', 'primary')) + (past.length ?
-            '<details class="panel" id="past-batches"' + (state.past ? ' open' : '') + '><summary>Finished and closed batches (' +
-            past.length + ')</summary>' + rows(past) + '</details>' : '') + '</div>';
+const monthTitle = new Intl.DateTimeFormat('en-IN', { timeZone: 'UTC', year: 'numeric', month: 'long' });
+const ornaments = ['ginger', 'gift', 'stocking', 'bell', 'snowman', 'cane', 'bauble', 'cake', 'fir', 'cookie', 'star', 'holly'];
+
+function pickupCalendar(capacity, days, today) {
+    const month = capacity.date.slice(0, 7);
+    const first = new Date(month + '-01T00:00:00Z');
+    function offsetMonth(delta) {
+        const copy = new Date(first);
+        copy.setUTCMonth(first.getUTCMonth() + delta);
+        return copy;
+    }
+    const lastDay = new Date(offsetMonth(1) - 1).getUTCDate();
+    const byDay = new Map(days.map(d => [d.date, d]));
+    byDay.set(capacity.date, capacity);
+    const header = monthTitle.format(first);
+    const december = month.endsWith('-12');
+    const arrow = delta => '<button type="button" class="night month-step" data-action="month" data-id="' +
+        offsetMonth(delta).toISOString().slice(0, 10) + '" aria-label="' + (delta < 0 ? 'Previous' : 'Next') +
+        ' month">' + (delta < 0 ? '‹' : '›') + '</button>';
+    const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const cells = weekdays.map(label => '<span class="weekday" aria-hidden="true">' + label + '</span>');
+    for (let i = 0; i < first.getUTCDay(); i++) cells.push('<span aria-hidden="true"></span>');
+    for (let n = 1; n <= lastDay; n++) {
+        const iso = month + '-' + String(n).padStart(2, '0');
+        const day = byDay.get(iso);
+        const past = iso < today;
+        const active = iso === capacity.date;
+        const published = Boolean(day?.limit);
+        const holiday = december && (n === 25 ? 'Christmas Day' : n === 31 ? "New Year’s Eve" : '');
+        const icon = (december && ({ 21: 'cane', 24: 'gift', 25: 'fir', 26: 'ginger' })[n]) || ornaments[(n - 1) % ornaments.length];
+        const available = day?.open && !day.full;
+        const colour = past ? 'past' : !published ? 'empty-day' : !available ? 'shut' :
+            december && n === 25 ? 'pine' : ['pine', 'berry', 'blue', 'plum'][n % 4];
+        const status = past ? 'Past' : published ? day.label : 'Set limit';
+        const compact = past ? '' : !published ? '+' : available ? day.limit - day.used : day.label === 'Booked out' ? 'Full' : 'Off';
+        const count = !past && published ? day.used + '/' + day.limit + ' booked' : '';
+        const label = [weekdays[(first.getUTCDay() + n - 1) % 7], dayLabel(iso),
+            holiday, iso === today && 'Today', count, status, active && 'Selected'].filter(Boolean).join(', ');
+        cells.push('<button type="button" class="door ' + colour + (holiday ? ' holiday' : '') +
+            '" data-action="jump" data-id="' + iso + '" aria-label="' + escape(label) +
+            '" aria-pressed="' + active + '"' + (iso === today ? ' aria-current="date"' : '') + '>' +
+            '<span class="door-back" aria-hidden="true">' + sprite('star') + '</span>' +
+            '<span class="door-face" aria-hidden="true"><span class="door-picture"><strong>' + n +
+            '</strong>' + sprite(icon) + '</span>' +
+            '<span class="door-status">' + (count && available ? '<span>' + day.used + '/' + day.limit + ' · </span>' : '') +
+            status + '</span><span class="door-mini">' + compact + '</span></span></button>');
+    }
+    return '<section class="panel calendar" aria-label="Calendar">' +
+        '<div class="light-string" aria-hidden="true"></div>' +
+        '<div class="month-heading">' + arrow(-1) + '<div><p>Calendar</p><h2 aria-live="polite">' + sprite('holly') + escape(header) + sprite('holly') + '</h2></div>' + arrow(1) + '</div>' +
+        '<div class="doors">' + cells.join('') + '</div>' +
+        '<p class="sub calendar-key">Open a door to manage that day. <span>Numbers show orders left. Tap + to set a limit.</span></p></section>';
+}
+
+function schedule({ capacity, days, orders }) {
+    const priority = orders.filter(o => o.kind === 'priority' && o.status !== 'cancelled').length;
+    const today = dateFormat.format(Date.now());
+    const summary = capacity.used + ' of ' + capacity.limit + ' orders · ' + capacity.label;
+    const count = orders.filter(o => o.status !== 'cancelled').length;
+    const status = '<div class="goal">' + sprite('oven') + '<strong>' + summary + '</strong>' +
+        progress(capacity.used, capacity.limit, 'Daily orders') + '</div>' +
+        '<div class="card-row card-title"><div>' + bookingBadge('priority') + ' ' + priority + ' · ' +
+        bookingBadge('standard') + ' ' + (count - priority) + '</div>' + button('View queue', 'board') + '</div>';
+    return '<div class="stack">' + panel('Daily limit', dayLabel(capacity.date), status +
+        '<p class="sub">One order counts once, regardless of quantity. Priority goes first among waiting orders. Within each group, the oldest booking goes first.</p>',
+        capacity.date < today ? '' : button(capacity.limit ? 'Edit limit' : 'Set limit', 'capacity', '', 'primary')) +
+        pickupCalendar(capacity, days, today) + '</div>';
 }
 
 function kitchen({ setup, products }) {
     const productsHtml = products.map(item => '<article class="card-row card-title recipe">' + productIcon(item) +
         '<div><strong>' + escape(item.name) + '</strong><span class="sub">' + price(item.price) + ' per ' + escape(item.unit) +
-        ' · ' + item.capacity + ' per batch</span>' + (!item.available ? chip('Hidden') : '') +
+        ' · ' + item.maximum + ' max per order</span>' + (!item.available ? chip('Hidden') : '') +
         '</div>' + button('Edit', 'product', item.id) + '</article>').join('');
     const setting = (title, summary, action) => '<div class="card-row card-title"><div><strong>' + title + '</strong>' +
         '<span class="sub">' + escape(summary) + '</span></div>' + button('Edit', action) + '</div>';
@@ -207,7 +255,7 @@ function kitchen({ setup, products }) {
             setting('Ovens and hours', (setup.ovenCount || 1) + ' oven' + (setup.ovenCount > 1 ? 's' : '') + ' · ' +
                 setup.open + ' – ' + setup.close + ' IST', 'hours') +
             setting('Pickup location', setup.address || 'Add a pickup address', 'location') +
-            setting('Priority pickup', price(setup.priorityFee) + ' per order · Release ' + setup.priorityRelease + ' min before baking', 'priority')) + '</div>';
+            setting('Priority pickup', price(setup.priorityFee) + ' per order · Shared daily limit', 'priority')) + '</div>';
 }
 
 function requests({ help, waitlist, noticeIssues }) {
@@ -215,7 +263,7 @@ function requests({ help, waitlist, noticeIssues }) {
         '</strong><span class="sub">' + (ticket.contact ? '+' + escape(ticket.contact) + ' · ' : '') +
         fullTime.format(ticket.at) + '</span></div>' + button('Reply', 'help', ticket.id) + '</article>').join('');
     const waiting = waitlist.map(item => '<article class="card-row card-title"><div><strong>' + itemList(item.items) +
-        '</strong><span class="sub">' + fullTime.format(item.pickupAt) + ' · ' + bookingBadge(item.kind) + '</span></div>' + chip(item.state) + '</article>').join('');
+        '</strong><span class="sub">' + dayLabel(item.date) + ' · ' + bookingBadge(item.kind) + '</span></div>' + chip(item.state) + '</article>').join('');
     return '<div class="stack">' + (noticeIssues ? '<p class="alert">' + noticeIssues +
         ' WhatsApp update' + (noticeIssues === 1 ? ' has' : 's have') + ' delivery issues.</p>' : '') +
         '<div class="columns split">' + panel('Customer support', '', tickets || empty('No open requests.')) +
@@ -225,8 +273,8 @@ function requests({ help, waitlist, noticeIssues }) {
 
 function render() {
     if (!state.data) return;
-    const title = { board: 'Orders', batches: 'Batches', kitchen: 'Kitchen', requests: 'Requests' }[state.tab];
-    const dated = ['board', 'batches'].includes(state.tab);
+    const title = { board: 'Orders', days: 'Daily limits', kitchen: 'Kitchen', requests: 'Requests' }[state.tab];
+    const dated = ['board', 'days'].includes(state.tab);
     $('day-label').hidden = $('date-controls').hidden = !dated;
     $('today').hidden = date.value === dateFormat.format(Date.now());
     $('pending').hidden = !state.data.help.length;
@@ -240,9 +288,8 @@ function render() {
     }
     const focused = content.contains(document.activeElement) && document.activeElement.id;
     const cursor = focused === 'order-search' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-    content.innerHTML = { board, batches: schedule, kitchen, requests }[state.tab](state.data);
+    content.innerHTML = { board, days: schedule, kitchen, requests }[state.tab](state.data);
     filterOrders();
-    if ($('past-batches')) $('past-batches').ontoggle = event => { state.past = event.target.open; };
     if (focused && $(focused)) {
         $(focused).focus({ preventScroll: true });
         if (cursor) $(focused).setSelectionRange(...cursor);
@@ -367,39 +414,19 @@ const refundInput = x => ({ status: x.refundStatus, amount: Math.round(Number(x.
 function modal(action, id) {
     const data = state.data;
     const setup = data.setup;
-    const batch = data.batches.find(x => x.id === id);
     const order = data.orders.find(x => x.id === id);
-    if (action === 'batch') {
-        form(batch ? 'Edit oven batch' : 'Add oven batch',
-            select('Product', 'product', productChoices(), batch?.product) +
-            select('Oven', 'oven', Array.from({ length: setup.ovenCount || 1 }, (_, i) => [String(i + 1), 'Oven ' + (i + 1)]), String(batch?.oven || 1)) +
-            field('Oven start', 'start', batch ? inputTime.format(batch.startAt) : '', 'time', 'required') +
-            field('Capacity', 'capacity', batch?.capacity ?? '', 'number', 'min="1" max="100"') +
-            field('Spaces reserved for priority', 'priorityReserve', batch?.priorityReserve ?? 0, 'number', 'min="0" max="100" required') +
-            '<p class="form-note wide" id="reserve-guide"></p>', 'Save batch',
-            x => api('batch', { ...x, id, oven: Number(x.oven), capacity: x.capacity ? Number(x.capacity) : undefined, priorityReserve: Number(x.priorityReserve) }),
-            batch ? button('Close batch', 'close-batch', id, 'danger') : '');
-        const fields = dialog.querySelector('form').elements;
-        const describeReserve = () => {
-            const max = product(fields.product.value)?.capacity || 0;
-            fields.capacity.max = max;
-            fields.capacity.placeholder = 'Default ' + max;
-            const total = Number(fields.capacity.value || max);
-            fields.priorityReserve.max = total;
-            const held = Number(fields.priorityReserve.value);
-            const summary = held > total ? 'Reserve up to ' + total + ' spaces.' : held === 0 ?
-                'Standard and Priority share all ' + total + ' spaces.' : held === total ?
-                    'All ' + total + ' spaces are priority only until release.' :
-                    (total - held) + ' shared spaces and ' + held + ' reserved for priority.';
-            $('reserve-guide').textContent = summary + (held && held <= total ?
-                (setup.priorityRelease ? ' Any unused reserve opens to everyone ' + setup.priorityRelease +
-                    ' minutes before baking.' : ' The reserve stays protected until baking begins.') : '');
-        };
-        fields.product.form.oninput = describeReserve;
-        describeReserve();
-    } else if (action === 'close-batch') {
-        form('Close this batch?', '<p class="form-note wide">Customers will stop seeing this batch in available pickup slots.</p>',
-            'Close batch', () => api('batch', { id, close: true }));
+    if (action === 'capacity') {
+        const { limit, date: selected } = data.capacity;
+        form('Daily order limit', field('Pickup day', 'date', selected, 'date', 'required min="' + dateFormat.format(Date.now()) + '"') +
+            field('Maximum orders', 'limit', limit || '', 'number', 'required min="0" max="999"') +
+            '<p class="form-note wide">Both booking types share this limit. Set it to the number already booked to stop new orders, or zero for an empty day.</p>',
+            'Save limit', async x => {
+                const target = x.date === selected ? data.capacity : data.days.find(d => d.date === x.date);
+                if (x.date !== selected && target) throw new Error('This date already has a limit. Open it from Daily limits to edit it.');
+                await api('capacity', { date: x.date, limit: Number(x.limit), version: target?.version, newDay: !target });
+                date.value = x.date;
+                Object.assign(state, { search: '', filter: 'active' });
+            });
     } else if (action === 'customer-details') {
         form('Edit customer details', field('Customer name', 'name', order.name, 'text', 'maxlength="80" required') +
             '<label class="field wide">Customer address<textarea name="customerAddress" maxlength="240" required>' +
@@ -412,8 +439,10 @@ function modal(action, id) {
             (next ? button('Edit details', 'customer-details', id) : '') + '</div><span class="sub">Customer address</span>' +
             '<p>' + escape(order.customerAddress || 'Not provided') + '</p></div>';
         const details = '<div class="form-note wide">' + itemList(order.items) + '<strong>Total ' + price(order.total) + '</strong>' +
-            '<p>Pickup ' + fullTime.format(order.pickupAt) + ' IST · ' + escape(statusLabel(order.status)) +
-            '</p><div class="booking-line">' + bookingBadge(order.kind) +
+            '<p>Pickup ' + (order.date ? dayLabel(order.date) : fullTime.format(order.pickupAt) + ' IST') + ' · ' + escape(statusLabel(order.status)) +
+            '</p>' + (order.ready ? '<p>' + task(order) + ' · Oven ' + order.oven + ' · ' + estimate(order) + ' (estimated)</p>' : '') +
+            (order.status === 'baking' ? '<p>Mark ready when packed. WhatsApp will notify customers with updates enabled.</p>' : '') +
+            '<div class="booking-line">' + bookingBadge(order.kind) +
             (order.fee ? 'Includes ' + price(order.fee) + ' priority fee' : '') + '</div>' +
             (order.proposal ? '<p>' + (order.proposal.declined ? 'Customer declined ' : 'Offered ') +
                 fullTime.format(order.proposal.pickupAt) + '</p>' : '') +
@@ -428,25 +457,13 @@ function modal(action, id) {
         form('Mark as no-show?', '<p class="wide">This closes the order and records a missed pickup.</p>',
             'Mark no-show', () => api('status', { id, status: 'no-show', version: order.version }), button('Back', 'order', id));
     } else if (action === 'cancel-order') {
-        form('Cancel ' + id + '?', '<p class="form-note wide">Cancellation releases capacity from batches that have not started.</p>' +
+        form('Cancel ' + id + '?', '<p class="form-note wide">Only cancellations before baking free a place on that day.</p>' +
             refundFields(order), 'Cancel booking', async fields => {
             const result = await api('status', { id, status: 'cancelled', version: order.version, refund: refundInput(fields) });
             if (result.result === 'stale_order') throw new Error('This order has already been closed.');
         }, button('Back', 'order', id));
     } else if (action === 'refund') {
         form('Refund for ' + id, refundFields(order), 'Save refund update', x => api('refund', { id, version: order.version, refund: refundInput(x) }));
-    } else if (action === 'delay') {
-        form('Preview a delay', field('Delay in minutes', 'minutes', 30, 'number', 'min="1" max="360" required') +
-            select('Reason shown to customer', 'reason', [['kitchen', 'Kitchen running late'], ['priority', 'Priority batch affected schedule'],
-                ['equipment', 'Equipment delay'], ['other', 'Pickup adjustment']]), 'Preview', async x => {
-            const preview = await api('preview-delay', { id, minutes: Number(x.minutes), reason: x.reason });
-            const summary = preview.shifted.length + ' batches move. ' + preview.customers.filter(y => y.atRisk).length + ' pickups need changes.';
-            const changes = preview.customers.filter(y => y.atRisk).map(y => '<li>' + escape(y.id) + ' · ' +
-                (y.proposedAt ? 'Offer ' + fullTime.format(y.proposedAt) : 'Contact customer for a new pickup') + '</li>').join('');
-            form('Apply the oven delay?', '<p class="form-note wide">' + summary + '</p>' + (changes ? '<ul class="wide">' + changes + '</ul>' : ''),
-                'Apply delay', () => api('delay', { id, minutes: Number(x.minutes), reason: x.reason, previewToken: preview.previewToken }));
-            return false;
-        });
     } else if (action === 'availability') {
         form('Bookings', check('Accept new bookings', 'bookingOpen', setup.bookingOpen) +
             field('Minimum notice (minutes)', 'minimumLead', setup.minimumLead, 'number', 'min="0" max="1440" required') +
@@ -484,12 +501,11 @@ function modal(action, id) {
             'Save pickup details', x => api('settings', x));
     } else if (action === 'priority') {
         form('Priority pickup', field('Extra fee per order (₹)', 'priorityFee', setup.priorityFee / 100, 'number', 'step="0.01" min="0" max="1000" required') +
-            field('Release before baking (minutes)', 'priorityRelease', setup.priorityRelease, 'number', 'min="0" max="1440" required') +
-            '<p class="form-note wide">Set reserved spaces on each batch. Any unused spaces open to standard bookings this many minutes before baking.</p>',
-            'Save priority', x => api('settings', { priorityFee: Math.round(Number(x.priorityFee) * 100), priorityRelease: Number(x.priorityRelease) }));
+            '<p class="form-note wide">Priority moves ahead of standard orders still waiting. It cannot interrupt baking or exceed the daily limit.</p>',
+            'Save priority', x => api('settings', { priorityFee: Math.round(Number(x.priorityFee) * 100) }));
     } else if (action === 'product') {
         const p = product(id) || { available: true, aliases: [], price: 0, bake: 30, cool: 15, pack: 5, turnaround: 5, capacity: 6, maximum: 6 };
-        const fields = [['Batch capacity', 'capacity', 100], ['Max per order', 'maximum', 30], ['Bake minutes', 'bake', 720],
+        const fields = [['Units per oven load', 'capacity', 100], ['Max per order', 'maximum', 30], ['Bake minutes', 'bake', 720],
             ['Cool minutes', 'cool', 720], ['Pack minutes', 'pack', 360], ['Turnaround minutes', 'turnaround', 240]];
         form(id ? 'Edit product' : 'Add product', field('Product name', 'name', p.name, 'text', 'required maxlength="55"') + field('Short name', 'short', p.short, 'text', 'required maxlength="22"') +
             field('Order unit', 'unit', p.unit, 'text', 'required maxlength="22"') + field('Unit price (₹)', 'price', p.price / 100, 'number', 'required min="0" step="0.01"') +
@@ -509,17 +525,18 @@ function modal(action, id) {
             field('Customer name', 'name', '', 'text', 'maxlength="80"') +
             field('Customer address (optional)', 'customerAddress', '', 'text', 'maxlength="240"') + select('Product', 'product', productChoices()) +
             field('Quantity', 'quantity', 1, 'number', 'min="1" max="30" required') +
-            field('Preferred pickup time', 'time', '', 'time', 'required') +
+            field('Pickup day', 'date', date.value, 'date', 'required') +
+            check('Customer agreed to WhatsApp order updates', 'notify', false) +
             select('Booking', 'kind', [['standard', 'Standard'], ['priority', 'Priority (+' + price(setup.priorityFee) + ')']]), 'Check availability', async x => {
-                const details = { phone: x.phone, name: x.name, customerAddress: x.customerAddress, kind: x.kind, pickupAt: new Date(date.value + 'T' + x.time + ':00+05:30').getTime(),
+                const details = { phone: x.phone, name: x.name, customerAddress: x.customerAddress, kind: x.kind, date: x.date, enableUpdates: x.notify === 'on',
                     items: [{ product: x.product, quantity: Number(x.quantity) }] };
                 const { options } = await api('manual-options', details);
-                if (!options.length) throw new Error('There is no capacity for those items at that time.');
+                if (!options.length) throw new Error('This day is full or closed. Choose another day.');
                 form('Confirm phone order', '<div class="wide">' + bookingBadge(x.kind) + '</div>' + select('Available pickup and total', 'optionId', options.map(o =>
-                    [o.id, fullTime.format(o.pickupAt) + ' · ' + price(o.total)])), 'Confirm booking', async ({ optionId }) => {
+                    [o.id, dayLabel(o.date) + ' · ' + price(o.total)])), 'Confirm booking', async ({ optionId }) => {
                     const result = await api('manual-confirm', { ...details, optionId });
-                    if (result.result !== 'confirmed') throw new Error('That slot just filled. Check availability again.');
-                    date.value = dateFormat.format(result.order.pickupAt);
+                    if (result.result !== 'confirmed') throw new Error('That day just filled. Check availability again.');
+                    date.value = result.order.date;
                     Object.assign(state, { filter: 'active', search: '' });
                 });
                 return false;
@@ -533,6 +550,33 @@ function setTab(tab) {
     render();
 }
 
+async function openCalendarDate(button) {
+    state.openingDoor?.classList.remove('opening');
+    state.openingDoor = button;
+    const door = button.dataset.action === 'jump';
+    const target = button.dataset.id;
+    const animate = !document.body.classList.contains('still') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (door && animate) {
+        button.classList.add('opening');
+        await Promise.all(button.querySelector('.door-face').getAnimations().map(animation => animation.finished.catch(() => {})));
+        if (content.inert || state.tab !== 'days' || button !== state.openingDoor) return;
+        button.classList.remove('opening');
+    }
+    state.openingDoor = null;
+    date.value = target;
+    await date.onchange();
+    if (state.tab !== 'days' || state.data?.capacity.date !== target) return;
+    if (door) {
+        const heading = content.querySelector('h2');
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        heading.closest('section').scrollIntoView({ block: 'nearest', behavior: animate ? 'smooth' : 'instant' });
+    } else {
+        const step = button.getAttribute('aria-label');
+        content.querySelector('[aria-label="' + step + '"]')?.focus({ preventScroll: true });
+    }
+}
+
 document.addEventListener('click', event => {
     const actionButton = event.target.closest('[data-action]');
     const tab = event.target.closest('[data-tab]');
@@ -544,7 +588,9 @@ document.addEventListener('click', event => {
         filterOrders();
         return;
     }
-    if (actionButton.dataset.action === 'batches') setTab('batches');
+    if (['jump', 'month'].includes(actionButton.dataset.action)) {
+        openCalendarDate(actionButton);
+    } else if (['days', 'board'].includes(actionButton.dataset.action)) setTab(actionButton.dataset.action);
     else modal(actionButton.dataset.action, actionButton.dataset.id);
 });
 $('close-dialog').onclick = () => dialog.close();
@@ -565,7 +611,7 @@ date.onchange = () => {
     if (!date.value) date.value = dateFormat.format(Date.now());
     content.inert = true;
     content.setAttribute('aria-busy', 'true');
-    refresh(true);
+    return refresh(true);
 };
 $('login').onclick = () => !state.config ? location.reload() : login().catch(error => signIn(error.message));
 $('logout').onclick = () => {
