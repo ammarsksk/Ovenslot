@@ -12,6 +12,7 @@ const priorDay = '2031-12-23';
 const cookie = (quantity = 1) => ({ product: 'butter-cookies', quantity });
 const cake = (quantity = 1) => ({ product: 'plum-cake', quantity });
 const inputs = (phone, extra = {}) => ({ customerId: phone, address: { to: phone }, ...extra });
+const details = { name: 'Mira Shah', customerAddress: '18 Park Road, Bandra, Mumbai' };
 const a = '919200000001';
 const b = '919200000002';
 
@@ -32,7 +33,7 @@ async function fixture({ capacity = 3, priorityReserve = 1, date = day } = {}) {
     })).options[0];
     const reserve = async (phone, data) => {
         const available = await option(phone, data);
-        return available && request('confirm', phone, { optionId: available.id });
+        return available && request('confirm', phone, { ...details, optionId: available.id });
     };
     const sent = [];
     const chat = async (phone, text, id = runId(), kind = text?.startsWith('ovenslot:') ? 'choice' : undefined) => {
@@ -76,8 +77,8 @@ test('two independent requests cannot both confirm the final spot', async () => 
     const f = await fixture({ capacity: 1, priorityReserve: 0 });
     const [x, y] = await Promise.all([f.option(a), f.option(b)]);
     const outcomes = await Promise.all([
-        f.request('confirm', a, { optionId: x.id }),
-        f.request('confirm', b, { optionId: y.id }),
+        f.request('confirm', a, { ...details, optionId: x.id }),
+        f.request('confirm', b, { ...details, optionId: y.id }),
     ]);
     assert.deepEqual(outcomes.map(x => x.result).sort(), ['confirmed', 'unavailable']);
     assert.equal((await f.action('dashboard')).batches[0].used, 1);
@@ -135,7 +136,7 @@ async function bag(f, phone, item = 'butter-cookies', quantity = 1) {
     flow = await tap(f, phone, flow, 'product:' + item);
     return tap(f, phone, flow, 'qty:' + quantity);
 }
-async function toReview(f, phone, kind = 'standard', time = '13:00', cart) {
+async function toCheckout(f, phone, kind = 'standard', time = '13:00', cart) {
     let flow = cart || await bag(f, phone);
     if (!headerOf(flow).includes('Pickup type')) flow = await tap(f, phone, flow, 'types');
     flow = await tap(f, phone, flow, 'days:' + kind);
@@ -147,7 +148,19 @@ async function toReview(f, phone, kind = 'standard', time = '13:00', cart) {
     return tap(f, phone, flow, target);
 }
 
-test('orders, changes and cancellations can be completed with only WhatsApp selections', async () => {
+async function addDetails(f, phone, flow) {
+    assert.match(headerOf(flow), /Your name/);
+    assert.equal(choose(flow, 'confirm'), undefined);
+    const address = await f.chat(phone, details.name);
+    assert.match(headerOf(address), /Your address/);
+    assert.equal(choose(address, 'confirm'), undefined);
+    return f.chat(phone, details.customerAddress);
+}
+async function toReview(f, phone, ...args) {
+    const flow = await toCheckout(f, phone, ...args);
+    return choose(flow, 'confirm') ? flow : addDetails(f, phone, flow);
+}
+test('checkout requires customer details, then order changes and cancellation use buttons', async () => {
     const f = await fixture();
     await f.action('batch', { start: '13:30', product: 'plum-cake', capacity: 3, priorityReserve: 1 });
     let flow = await bag(f, a, 'butter-cookies', 2);
@@ -213,7 +226,7 @@ test('earliest pickup compares standard against the faster priority opening and 
     const standard = actionId(flow, 'quote:standard:');
     const priority = actionId(flow, 'quote:priority:');
     assert.ok(Number(standard.split(':').at(-1)) > Number(priority.split(':').at(-1)));
-    const review = await f.chat(a, priority);
+    const review = await addDetails(f, a, await f.chat(a, priority));
     assert.match(review.text, /Priority fee: ₹100/);
     assert.match(review.text, /Total: ₹400/);
 });
@@ -261,7 +274,11 @@ test('waitlist enrolment, opt-in and acceptance use buttons after a cancellation
     });
     assert.equal(messages.length, 1);
     assert.equal(messages[0].address.to, b);
-    await f.chat(b, messages[0].payload.interactive.action.buttons[0].reply.id);
+    const offer = messages[0].payload.interactive.action.buttons[0].reply.id;
+    const review = await addDetails(f, b, await f.chat(b, offer));
+    assert.equal((await f.request('orders', b)).orders.length, 0);
+    await tap(f, b, review, 'confirm');
+    assert.equal((await f.action('dashboard')).orders.find(order => order.status === 'confirmed').customerAddress, details.customerAddress);
     assert.equal((await f.request('orders', b)).orders[0].status, 'confirmed');
 });
 
@@ -509,4 +526,89 @@ test('a missing approval keeps the out-of-window update queued for retry', async
     });
     assert.equal(deliveries.length, 1);
     assert.equal(deliveries[0].template.name, 'ovenslot_status_v2');
+});
+
+test('contact details are required by the booking service and invalid input never consumes capacity', async () => {
+    const f = await fixture();
+    const quote = await f.option(a);
+    for (const input of [{}, { name: 'Alice' }, { ...details, name: '123' }, { ...details, customerAddress: '  ' }]) {
+        await assert.rejects(f.request('confirm', a, { ...input, optionId: quote.id }), { status: 400 });
+    }
+    assert.equal((await f.action('dashboard')).batches[0].used, 0);
+});
+
+test('WhatsApp validates, reviews and corrects personal details without changing the pickup or message destination', async () => {
+    const f = await fixture();
+    const name = await toCheckout(f, a);
+    for (const [text, kind] of [['menu'], ['12345'], ['a'.repeat(81)], ['ovenslot:x:confirm', 'text'], ['photo', 'unsupported']]) {
+        assert.match(headerOf(await f.chat(a, text, undefined, kind)), /Your name/);
+    }
+    await f.chat(a, '  Zoë   O’Connor ');
+    for (const bad of ['  ', 'ovenslot:bad:confirm', '1 st', 'A '.repeat(125), '1234567890']) {
+        assert.match(headerOf(await f.chat(a, bad)), /Your address/);
+    }
+    let review = await f.chat(a, '12 King St\n Pune');
+    assert.match(review.text, /Zoë O’Connor/);
+    assert.match(review.text, /12 King St Pune/);
+    const stale = actionId(review, 'confirm');
+    await tap(f, a, review, 'edit-name');
+    review = await f.chat(a, 'आर्या शर्मा');
+    await tap(f, a, review, 'edit-address');
+    review = await f.chat(a, 'Flat 17, Lake Road, Pune');
+    assert.match(review.text, /आर्या शर्मा/);
+    assert.match(review.text, /Flat 17/);
+    await f.chat(a, stale);
+    assert.equal((await f.action('dashboard')).orders.length, 0);
+    const receipt = await tap(f, a, review, 'confirm');
+    assert.match(receipt.text, /Bakery pickup address: 10 Main Road/);
+    assert.doesNotMatch(receipt.text, /Flat 17/);
+    const board = await f.action('dashboard');
+    assert.equal('audit' in board, false);
+    const [order] = board.orders;
+    assert.equal(order.contact, a);
+    assert.equal(order.name, 'आर्या शर्मा');
+    assert.equal(order.customerAddress, 'Flat 17, Lake Road, Pune');
+    assert.equal(board.setup.address, '10 Main Road');
+    assert.equal((await f.request('orders', b)).orders.length, 0);
+    assert.equal(JSON.stringify(await f.store.list('CHAT#')).includes('Flat 17'), false);
+    await f.action('customer-details', { id: order.id, version: order.version, ...details });
+    await assert.rejects(f.action('customer-details', { id: order.id, version: order.version, ...details }), { name: 'Conflict' });
+    const current = (await f.action('dashboard')).orders[0];
+    assert.equal(current.customerAddress, details.customerAddress);
+    assert.equal(current.contact, a);
+    assert.equal(current.pickupAt, order.pickupAt);
+    assert.equal((await f.action('dashboard')).batches[0].used, 1);
+});
+
+test('expired quotes keep contact details for the next time selection without booking', async () => {
+    const f = await fixture();
+    const review = await toReview(f, a);
+    f.setTime(timeOn(priorDay, '09:11'));
+    const dates = await tap(f, a, review, 'confirm');
+    const times = await tap(f, a, dates, 'times:standard');
+    const refreshed = await tap(f, a, times, 'quote:standard:');
+    assert.match(refreshed.text, /Mira Shah/);
+    assert.match(refreshed.text, /18 Park Road/);
+    assert.equal((await f.action('dashboard')).orders.length, 0);
+});
+
+test('dashboard distinguishes reserved units, booked priority units and released capacity', async () => {
+    const f = await fixture({ capacity: 3, priorityReserve: 2 });
+    const summary = async () => (await f.action('dashboard')).batches[0];
+    assert.equal((await summary()).priorityHeld, 2);
+    assert.equal((await summary()).reserveUntil, timeOn(day, '10:00'));
+    await f.reserve(a);
+    const rush = await f.reserve(b, { kind: 'priority' });
+    const mixed = await summary();
+    assert.equal(mixed.used - mixed.priorityUsed, 1);
+    assert.equal(mixed.priorityUsed, 1);
+    assert.equal(mixed.priorityHeld, 1);
+    assert.equal(await f.option(a), undefined);
+    f.setTime(timeOn(day, '10:00'));
+    assert.equal((await summary()).priorityHeld, 0);
+    assert.ok(await f.option(a));
+    assert.equal((await f.request('orders', b)).orders[0].pickupAt, rush.order.pickupAt);
+    f.setTime(timeOn(day, '11:00'));
+    assert.equal((await summary()).started, true);
+    assert.equal(await f.option(a), undefined);
 });

@@ -70,7 +70,7 @@ export async function api(event) {
         if (path === '/webhook/whatsapp') return await webhook(event, method);
         const loginOrigin = process.env.AUTH_ORIGIN || '';
         if (path === '/dashboard/config.json') {
-            return json(200, { authOrigin: loginOrigin, clientId: process.env.AUTH_CLIENT_ID });
+            return json(200, { authOrigin: loginOrigin, userPoolId: process.env.AUTH_POOL_ID, clientId: process.env.AUTH_CLIENT_ID });
         }
         if (path === '/api/baker' && method === 'POST') {
             const claims = event.requestContext?.authorizer?.jwt?.claims;

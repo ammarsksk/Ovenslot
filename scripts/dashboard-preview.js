@@ -18,7 +18,7 @@ await baker.run('batch', { requestId: 'demo-batch', date: tomorrow, start: '11:0
 await baker.run('batch', { requestId: 'demo-batch-2', date: tomorrow, start: '12:00',
     product: 'plum-cake', capacity: 4, priorityReserve: 1 }, actor);
 const pickupAt = timeOn(tomorrow, '16:30');
-const terms = { phone: '919200000001', name: 'Demo pickup', items: [{ product: 'plum-cake', quantity: 1 }],
+const terms = { phone: '919200000001', name: 'Demo pickup', customerAddress: '12 Pine Lane, Mumbai', items: [{ product: 'plum-cake', quantity: 1 }],
     pickupAt, kind: 'standard' };
 const { options } = await baker.run('manual-options', terms, actor);
 await baker.run('manual-confirm', { ...terms, optionId: options[0].id, requestId: 'demo-order' }, actor);
@@ -38,7 +38,7 @@ const server = createServer(async (request, response) => {
             result = json(200, await baker.run(action, input, actor));
         } else result = staticPage(path);
     } catch (error) { result = failure(error); }
-    response.writeHead(result.statusCode, result.headers).end(result.body);
+    response.writeHead(result.statusCode, result.headers).end(result.isBase64Encoded ? Buffer.from(result.body, 'base64') : result.body);
 });
 const port = Number(process.env.OVENSLOT_PREVIEW_PORT || 3300);
 server.listen(port, '127.0.0.1', () => console.log('Local dashboard http://127.0.0.1:' + port + '/dashboard?date=' + tomorrow));

@@ -6,15 +6,14 @@ Customers order and manage pickups in WhatsApp. The baker uses the website to ma
 
 Get the **DashboardUrl** from the OvenSlot CloudFormation stack outputs. Sign in with a Cognito user in the **Bakers** group. On the laptop, the provisioned demo login is in the ignored **.local/baker-login.txt** file when present.
 
-1. Open **Kitchen setup** and set the pickup address, number of ovens, kitchen and pickup hours, closure dates, product prices and quantities, and the priority fee. OvenSlot uses India Standard Time and INR.
-2. In **Daily board**, choose a working date, then add oven batches. Choose an oven and set batch capacity and the units protected for priority. Different ovens can run at the same time. Publish batches for future dates as needed.
-3. Enable **Accept customer bookings** in **Kitchen setup**. Customers see only times the current schedule can fulfil. The daily board refreshes automatically after changes.
-4. Use **Manage** to progress orders through baking, ready, and collected. **Update refund** on a cancelled booking records a pending or sent refund after the baker arranges it separately. **Delay** previews affected batches and pickups before applying a change. Choose the reason customers should see. Customers can accept or decline a proposed pickup on WhatsApp.
-5. Use **Customer requests** to see the waitlist, answer help requests, and see notification failures.
+1. **Orders** opens on active pickups for the selected date. Search by name, phone number, reference or item. Choose **Manage** to see the customer's name, phone and address, correct their details, or advance the order. Use **Closed** for completed, cancelled and missed pickups. Open **Details** on a cancelled order to record a refund arranged separately.
+2. **Batches** shows the oven schedule for that date. Add a batch to publish capacity, including any spaces reserved for priority. Edit future unbooked batches or preview a delay and the affected pickups. Finished and closed batches are collapsed.
+3. **Kitchen** contains the menu, bookings, ovens and hours, bakery pickup location, and priority fees. Set the bakery address here. Customer addresses belong to individual orders. Choose a date to close it or remove its date button to reopen it. Times are in IST and prices in INR.
+4. **Requests** shows open support tickets and the waitlist. The dashboard refreshes every five seconds while visible with no dialog open. The internal audit trail stays in DynamoDB.
 
 ## Customer flow
 
-Send an opening message such as “Hi” to display the main menu. Choose **Book a pickup**, select items and quantities, and choose **Standard pickup**, **Priority pickup**, or **Earliest pickup**. Select a published date and time, review the details, and confirm. **Earliest pickup** compares both booking types and displays the totals. **My orders** shows order status and the actions available for each booking. Use **Pickup updates** to opt in or out. **Get help** lets you choose a topic for the baker dashboard.
+Send an opening message such as “Hi” to display the main menu. Choose **Book a pickup**, select items and quantities, and choose **Standard pickup**, **Priority pickup**, or **Earliest pickup**. Select a pickup, then type your name and address in two separate messages when asked. You can change either on the review screen before confirming. These details are for the baker and do not turn pickup into delivery. Waitlist openings also require review and confirmation. **Earliest pickup** compares both booking types and displays the totals. **My orders** shows order status and the actions available for each booking. Use **Pickup updates** to opt in or out. **Get help** lets you choose a topic for the baker dashboard.
 
 Priority customers can use protected capacity in a batch when it is still available, and the configured surcharge is shown before confirmation. Any unused protected space opens to standard customers at the configured release time. A confirmed booking keeps its units. Booking and cancellation update capacity atomically. Prices are quoted in INR and customers pay on pickup.
 

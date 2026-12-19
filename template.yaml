@@ -159,6 +159,7 @@ Resources:
       Environment:
         Variables:
           INBOX_QUEUE: !Ref MessageQueue
+          AUTH_POOL_ID: !Ref Bakers
           AUTH_CLIENT_ID: !Ref BakerClient
           AUTH_ORIGIN: !Sub "https://${SignInDomain}.auth.${AWS::Region}.amazoncognito.com"
       Events:

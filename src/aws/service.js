@@ -1,7 +1,7 @@
 
 import { Conflict } from './store.js';
 import { available, day, defaultKitchen, initialProducts, int, localDay, minute, openDay, pickupRange, roundPickup, timeOn, workingBatch } from './kitchen.js';
-import { addressFor, audit, bad, clean, customerKey, displayOrder, epoch, hash, indexKey, notice, orderKey,
+import { addressFor, audit, bad, clean, customerDetails, customerKey, displayOrder, epoch, hash, indexKey, notice, orderKey,
     put, quoteKey, terminal, transaction, uid, verify, waitKey } from './records.js';
 
 const orderByTime = (a, b) => a.readyAt - b.readyAt || a.startAt - b.startAt;
@@ -152,6 +152,9 @@ export function bakeryService(store, clock = Date.now) {
                 const product = products.find(x => x.id === line.product);
                 return !product?.available || (product.v || 0) !== line.version;
             })) return invalid;
+        const details = input.source === 'manual' ? {
+            name: clean(input.name, 80), customerAddress: clean(input.customerAddress, 240),
+        } : customerDetails({ name: input.name ?? prior?.name, customerAddress: input.customerAddress ?? prior?.customerAddress });
         const keys = [...new Set([...quote.allocations, ...(prior?.allocations || [])].map(entry => entry.key))];
         const batches = await Promise.all(keys.map(key => store.get(key)));
         if (batches.some(batch => !batch || batch.closed || batch.startAt <= now)) return invalid;
@@ -166,7 +169,7 @@ export function bakeryService(store, clock = Date.now) {
         }
         const order = {
             id: prior?.id ?? 'OS-' + uid(), customerId: customer,
-            address: addressFor(input.address) || prior?.address, name: clean(input.name, 80) || prior?.name,
+            address: addressFor(input.address) || prior?.address, ...details,
             origin: input.source === 'manual' ? 'manual' : prior?.origin || 'whatsapp',
             kind: quote.kind, fee: quote.fee, total: quote.total, items: quote.lines,
             allocations: quote.allocations, pickupAt: quote.pickupAt, status: 'confirmed',
@@ -228,6 +231,14 @@ export function bakeryService(store, clock = Date.now) {
                 .map(order => ({ ...displayOrder(order), editable: editable(order, batches, now) })), updates: Boolean(consent?.enabled),
                 bakery: { address: setup.address, pickupNote: setup.pickupNote, support: setup.support } };
         }
+        if (action === 'waitlist-offer') {
+            const entry = await store.get(waitKey(input.id));
+            if (entry?.customerId !== customer || entry.state !== 'offered' || entry.offerExpires <= epoch(now)) return {};
+            const quote = await store.get(quoteKey(entry.quote));
+            if (!quote || quote.used || quote.customerId !== customer || quote.expiresAt <= epoch(now)) return {};
+            const { id, pickupAt, lines, fee, total, kind } = quote;
+            return { quote: { id, pickupAt, lines, fee, total, kind } };
+        }
         if (action === 'browse') return browse(input, customer, now);
         if (action === 'options' || action === 'quote') {
             const candidatesForPickup = await candidates(input, customer, now);
@@ -284,7 +295,8 @@ export function bakeryService(store, clock = Date.now) {
             if (entry?.customerId !== customer || entry.state !== 'offered') return outcome('unavailable');
             if (action === 'waitlist-decline') return { result: { result: 'declined' },
                 writes: [put(waitKey(entry.id), { ...entry, state: 'declined' }, entry)] };
-            const { writes = [], ...result } = await saveOrder({ ...input, optionId: entry.quote }, customer, now);
+            if (entry.quote !== input.optionId || entry.offerExpires <= epoch(now)) return outcome('unavailable');
+            const { writes = [], ...result } = await saveOrder(input, customer, now);
             const state = result.result === 'confirmed' ? 'booked' : 'waiting';
             return { result, writes: [...writes, put(waitKey(entry.id), { ...entry, state, quote: undefined }, entry)] };
         }

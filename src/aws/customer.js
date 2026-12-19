@@ -1,3 +1,4 @@
+import { contactField } from './records.js';
 import { randomUUID } from 'node:crypto';
 import { formatTime, money, timeOn } from './kitchen.js';
 import { refundText } from './refunds.js';
@@ -64,7 +65,7 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         if (!bakery.open && !value.orderId) return pause();
         const choices = products.map(product => ['product:' + product.id, product.short, money(product.price) + ' per ' + product.unit]);
         const text = choices.length ? 'Choose a product to add.' : 'The bakery has no items on the menu right now.';
-        return screen('Step 1 of 5 | Choose items', [note, text].filter(Boolean).join('\n\n'),
+        return screen('Step 1 of 6 | Choose items', [note, text].filter(Boolean).join('\n\n'),
             choices.length ? 'Select an item, or return to your basket.' : 'Go back or ask the baker for help.',
             pageOf(choices, page, 'catalog', value.items.length ? [['cart', 'View basket'], backFor(value)] : [['help', 'Get help'], backFor(value)]),
             { draft: value });
@@ -77,7 +78,7 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
             const count = index + 1;
             return ['qty:' + count, String(count), money(count * product.price) + ' total'];
         });
-        return screen('Step 1 of 5 | Choose quantity',
+        return screen('Step 1 of 6 | Choose quantity',
             product.name + '\n' + money(product.price) + ' per ' + product.unit +
             (existing ? '\nIn your basket: ' + existing.quantity : ''), 'Select how many you want.',
             pageOf(choices, page, 'quantity', [
@@ -88,13 +89,13 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
     function cart(value, note = '') {
         if (!value.items.length) return productsMenu(value, 0, note);
         const rows = value.items.map(item => item.quantity + ' x ' + (productFor(item.product)?.name || item.product));
-        return screen('Step 1 of 5 | Your basket', [note, rows.join('\n')].filter(Boolean).join('\n\n'),
+        return screen('Step 1 of 6 | Your basket', [note, rows.join('\n')].filter(Boolean).join('\n\n'),
             'Choose pickup to continue, or update your items.',
             [['types', 'Choose pickup'], ['catalog:0', 'Add an item'], ['edit-items:0', 'Edit items'], backFor(value)], { draft: value });
     }
 
     function editItems(page = 0, value = draft, note = '') {
-        return screen('Step 1 of 5 | Edit items', [note, value.items.map(item => item.quantity + ' x ' +
+        return screen('Step 1 of 6 | Edit items', [note, value.items.map(item => item.quantity + ' x ' +
             (productFor(item.product)?.name || item.product)).join('\n')].filter(Boolean).join('\n\n'),
             'Select an item to change its quantity or remove it.',
             pageOf(value.items.map(item => ['edit:' + item.product, productFor(item.product)?.short || item.product,
@@ -105,7 +106,7 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         if (value.items.some(item => !productFor(item.product) || item.quantity > productFor(item.product).maximum)) {
             return cart(value, 'The menu changed. Edit your basket before choosing a pickup.');
         }
-        return screen('Step 2 of 5 | Pickup type', [note,
+        return screen('Step 2 of 6 | Pickup type', [note,
             'Standard pickup: Choose from regular slots at the menu price.\n\nPriority pickup: See slots with reserved capacity. Adds ' + money(bakery.priorityFee) +
             ' per order.\n\nEarliest pickup: See the first available time for each option, with both totals. You choose which one to book.',
         ].filter(Boolean).join('\n\n'), 'Choose Standard, Priority, or Earliest pickup.',
@@ -116,12 +117,12 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
     async function dates(kind, page = 0, waitlist = false, note = '') {
         const { days: open } = await api('browse', { ...draft, kind, waitlist });
         const route = (waitlist ? 'wait-days:' : 'days:') + kind;
-        if (!open.length) return screen('Step 3 of 5 | No pickups', [note,
+        if (!open.length) return screen('Step 3 of 6 | No pickups', [note,
             'There are no ' + kindName(kind).toLowerCase() + ' openings for these items in the published schedule.',
         ].filter(Boolean).join('\n\n'), 'Try another pickup type, edit your basket, or go back.',
         [['types', 'Pickup types'], ['cart', 'Edit basket'], ...(!waitlist && !activeOrder ? [['wait-days:' + kind + ':0', 'Check waitlist days']] : []), orderBack], { draft });
         const rows = open.map(date => [waitlist ? 'wait-review:' + kind + ':' + date : 'times:' + kind + ':' + date + ':0', dateLabel(date)]);
-        return screen(waitlist ? 'Waitlist | Choose a day' : 'Step 3 of 5 | Choose a day',
+        return screen(waitlist ? 'Waitlist | Choose a day' : 'Step 3 of 6 | Choose a day',
             [note, kindName(kind) + (waitlist ? ' waitlist' : ' pickup') + '. Dates use India time.'].filter(Boolean).join('\n\n'),
             waitlist ? 'Choose the day you would like to wait for.' : 'Choose a day to see available times.',
             pageOf(rows, page, route, [['types', 'Pickup types'], orderBack]), { draft });
@@ -130,8 +131,8 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
     async function times(kind, date, page = 0, note = '') {
         const { times: available } = await api('browse', { ...draft, date, kind });
         if (!available.length) return dates(kind, 0, false, note || 'Those times filled or the schedule changed.');
-        return screen('Step 4 of 5 | Choose a time', [note, dateLabel(date) + ' | ' + kindName(kind) + ' pickup\nEach time below is when you can come to collect your order. Times are in India Standard Time (IST).'].filter(Boolean).join('\n\n'),
-            'Select a time to review the order and total.',
+        return screen('Step 4 of 6 | Choose a time', [note, dateLabel(date) + ' | ' + kindName(kind) + ' pickup\nEach time below is when you can come to collect your order. Times are in India Standard Time (IST).'].filter(Boolean).join('\n\n'),
+            'Choose a time, then check your name and address.',
             pageOf(available.map(time => ['quote:' + kind + ':' + time, hours.format(time) + ' IST']), page,
                 'times:' + kind + ':' + date, [['days:' + kind + ':0', 'Change day'], orderBack]), { draft });
     }
@@ -157,19 +158,45 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
 
     async function review(kind, pickupAt) {
         const { options } = await api('quote', { ...draft, kind, pickupAt });
-        const quote = options[0];
-        if (!quote) return dates(kind, 0, false, 'That pickup just changed. Choose from the current availability.');
-        const price = kind === 'priority' ? '\nPriority fee: ' + money(quote.fee) : '';
-        return screen(activeOrder ? 'Step 5 of 5 | Review change' : 'Step 5 of 5 | Review and confirm',
-            quote.lines.map(item => item.quantity + ' x ' + item.name).join('\n') +
-            '\n\nPickup: ' + pickupLabel(quote.pickupAt) + '\nBooking: ' + kindName(kind) + price + '\nTotal: ' + money(quote.total) +
-            (activeOrder ? '\nYour current booking stays in place until you confirm this change.' :
-                '\nPay at pickup. Your order is booked after you confirm.'),
-            activeOrder ? 'Confirm the change or choose a different pickup.' :
-                'Choose Confirm with updates for booking, baking, ready, delay, cancellation and refund messages. Choose Confirm only to book without automatic updates.',
-            [activeOrder ? ['confirm', 'Confirm change'] : ['confirm-updates', 'Confirm with updates'],
-                ...(!activeOrder ? [['confirm', 'Confirm only']] : []),
-                ['types', 'Change pickup'], ['cart', 'Edit basket'], orderBack], { draft, quote });
+        if (!options[0]) return dates(kind, 0, false, 'That pickup just changed. Choose from the current availability.');
+        return checkout(draft, options[0]);
+    }
+
+    function ask(field, value, quote, offerId, error = '') {
+        const name = field === 'name';
+        const controls = [
+            ...(!name ? [['edit-name', 'Change name']] : []),
+            ...(value.name && value.customerAddress ? [['review', 'Back to review']] : []),
+            ...(offerId ? [['decline-wait:' + offerId, 'Decline offer']] : [['types', 'Change pickup']]),
+            backFor(value),
+        ];
+        const details = name ? 'The baker needs your name and address for this order. You will collect it at the bakery.' :
+            'Name: ' + value.name + '\nPlease include your building or street, area and city. This is a pickup order.';
+        return screen('Step 5 of 6 | ' + (name ? 'Your name' : 'Your address'),
+            [error, details, 'Pickup: ' + pickupLabel(quote.pickupAt)].filter(Boolean).join('\n\n'),
+            name ? 'Type your full name in one message.' : 'Type your address in one message.',
+            controls, { draft: value, quote, offerId, contactField: field });
+    }
+
+    function checkout(value, quote, offerId) {
+        if (!contactField('name', value.name)) return ask('name', value, quote, offerId);
+        if (!contactField('customerAddress', value.customerAddress)) return ask('customerAddress', value, quote, offerId);
+        const changing = Boolean(value.orderId);
+        const info = [value.name, 'Your address: ' + value.customerAddress,
+            'Collect at the bakery: ' + pickupLabel(quote.pickupAt),
+            kindName(quote.kind) + (quote.kind === 'priority' ? ' | Priority fee: ' + money(quote.fee) : ''),
+            'Total: ' + money(quote.total) + ' • Pay at pickup',
+            changing ? 'Your current booking stays in place until you confirm this change.' : '',
+        ].filter(Boolean).join('\n');
+        const items = quote.lines.map(item => item.quantity + ' x ' + clip(item.name, 26)).join('\n');
+        const controls = changing ? [['confirm', 'Confirm change']] : offerId ? [['confirm', 'Confirm pickup']] :
+            [['confirm-updates', 'Confirm with updates'], ['confirm', 'Confirm only']];
+        return screen('Step 6 of 6 | Review and confirm', items + '\n\n' + info,
+            changing || offerId ? 'Check your details, then confirm or go back.' :
+                'Choose Confirm with updates for WhatsApp alerts or Confirm only to book without opting in.',
+            [...controls, ['edit-name', 'Change name'], ['edit-address', 'Change address'],
+                ...(offerId ? [['decline-wait:' + offerId, 'Decline offer']] : [['types', 'Change pickup'], ['cart', 'Edit basket']]),
+                backFor(value)], { draft: value, quote, offerId });
     }
 
     async function orders(page = 0, note = '') {
@@ -189,7 +216,7 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         const details = [note, 'Status: ' + statusName(order.status), summaryOfOrder(order), 'Pickup: ' + pickupLabel(order.pickupAt),
             'Booking: ' + kindName(order.kind) + '\nTotal: ' + money(order.total)];
         if (order.status === 'cancelled') details.push(refundText(order.refund));
-        else details.push(related.address ? 'Address: ' + related.address : 'Pickup address: Choose Get help to ask the bakery.', related.pickupNote);
+        else details.push(related.address ? 'Bakery pickup address: ' + related.address : 'Pickup address: Choose Get help to ask the bakery.', related.pickupNote);
         const rows = [];
         if (order.atRisk) {
             details.push(order.proposal?.pickupAt ? 'Proposed pickup: ' + pickupLabel(order.proposal.pickupAt) +
@@ -211,7 +238,7 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         const { orders: records } = await api('orders');
         const order = records.find(record => record.id === id);
         if (!order?.editable) return manage(id, 'This booking can no longer be changed here.');
-        const next = { orderId: id, items: order.items.map(({ product, quantity }) => ({ product, quantity })) };
+        const next = { orderId: id, name: order.name, customerAddress: order.customerAddress, items: order.items.map(({ product, quantity }) => ({ product, quantity })) };
         return edit ? editItems(0, next, 'Your current booking stays in place until you confirm a change.') :
             types('Your current booking stays in place until you confirm a change.', next);
     }
@@ -266,7 +293,7 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         case 'cart': return cart(draft);
         case 'edit-items': return editItems(a);
         case 'edit': return productFor(a) ? quantity(productFor(a)) :
-            screen('Step 1 of 5 | Menu change', 'That item is no longer offered.', 'Remove it to update your basket.',
+            screen('Step 1 of 6 | Menu change', 'That item is no longer offered.', 'Remove it to update your basket.',
                 [['remove:' + a, 'Remove item'], ['cart', 'Back to basket']], { draft });
         case 'remove': return cart({ ...draft, items: draft.items.filter(item => item.product !== a) });
         case 'types': return types();
@@ -275,11 +302,21 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         case 'times': return times(a, b, c);
         case 'earliest': return earliest();
         case 'quote': return review(a, Number(b));
+        case 'edit-name': return ask('name', draft, state.quote, state.offerId);
+        case 'edit-address': return ask('customerAddress', draft, state.quote, state.offerId);
+        case 'review': return checkout(draft, state.quote, state.offerId);
         case 'confirm':
         case 'confirm-updates': {
-            const { quote } = state;
-            const result = await api(activeOrder ? 'change' : 'confirm', { optionId: quote.id,
-                orderId: quote.orderId, orderVersion: quote.orderVersion });
+            const { quote, offerId } = state;
+            // Old review buttons must also go through the details step.
+            if (!contactField('name', draft.name) || !contactField('customerAddress', draft.customerAddress))
+                return checkout(draft, quote, offerId);
+            const result = await api(offerId ? 'waitlist-confirm' : activeOrder ? 'change' : 'confirm', {
+                optionId: quote.id, orderId: quote.orderId, orderVersion: quote.orderVersion, id: offerId,
+                name: draft.name, customerAddress: draft.customerAddress,
+            });
+            if (offerId) return result.order ? manage(result.order.id, 'Your waitlist pickup is confirmed.') :
+                home('That offer expired or changed. Check your latest offer or start a new booking.');
             if (result.result === 'unavailable') return dates(quote.kind, 0, false, 'That pickup or price changed. Choose again to review the latest total.');
             if (!result.order) return orders(0, 'That booking changed. Open it again to see its current status.');
             if (verb === 'confirm-updates') await api('updates', { enabled: true });
@@ -311,11 +348,15 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
             return screen('Waitlist | Request saved', 'Waitlist reference: ' + result.id + '\nPickup updates are on.',
                 'Wait for an opening or use the main menu.', [['orders', 'My orders'], main]);
         }
-        case 'accept-wait':
+        case 'accept-wait': {
+            const { quote } = await api('waitlist-offer', { id: a });
+            if (!quote) return home('This waitlist offer expired or is unavailable.');
+            const items = quote.lines.map(({ product, quantity }) => ({ product, quantity }));
+            return checkout({ items }, quote, a);
+        }
         case 'decline-wait': {
-            const result = await api(verb === 'accept-wait' ? 'waitlist-confirm' : 'waitlist-decline', { id: a });
-            return result.order ? manage(result.order.id, 'Your waitlist pickup is confirmed.') :
-                home(result.result === 'declined' ? 'Waitlist offer declined.' : 'This waitlist offer expired or the spot filled.');
+            const result = await api('waitlist-decline', { id: a });
+            return home(result.result === 'declined' ? 'Waitlist offer declined.' : 'This offer is no longer available.');
         }
         case 'updates': return updateSettings();
         case 'updates-on':
@@ -341,6 +382,14 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
             // Pickups sent before the menu update still resolve through the customer's own order.
             if (['accept-delay', 'decline-delay', 'accept-wait', 'decline-wait'].includes(key)) return action(key, ...parts);
         }
+    }
+    if (state.contactField) {
+        const field = state.contactField;
+        const value = !job.kind || job.kind === 'text' ? contactField(field, job.text) : '';
+        if (!value) return ask(field, draft, state.quote, state.offerId, field === 'name'
+            ? 'Please send a name using letters, up to 80 characters.'
+            : 'Please send a complete address in 8 to 240 characters.');
+        return checkout({ ...draft, [field]: value }, state.quote, state.offerId);
     }
     if (!state.prompt) return home();
     const body = 'Choose one of the options below to continue.\n\n' + state.prompt.body;

@@ -61,3 +61,23 @@ export async function transaction(store, scope, requestId, clock, calculate) {
         }
     }
 }
+
+// Customer-entered text is separate from the Meta delivery address and bakery location.
+export function contactField(field, value) {
+    if (typeof value !== 'string') return '';
+    const text = value.normalize('NFC').replace(/\s+/gu, ' ').trim();
+    if (/[\p{Cc}\u202a-\u202e\u2066-\u2069<>]|^ovenslot:|^(?:hi|hello|menu|back|cancel|stop|confirm|yes|no|none|na|skip)$/iu.test(text)) return '';
+    if (field === 'name') {
+        return text.length <= 80 && /\p{L}/u.test(text) && /^[\p{L}\p{M}\u200c\u200d .'’\-·]+$/u.test(text) ? text : '';
+    }
+    return text.length >= 8 && text.length <= 240 && /\p{L}/u.test(text) &&
+        /[\s,،、/]/u.test(text) && !/https?:\/\/|www\./i.test(text) ? text : '';
+}
+
+export function customerDetails(input) {
+    const name = contactField('name', input.name);
+    const customerAddress = contactField('customerAddress', input.customerAddress);
+    if (!name) throw bad('Enter a customer name using letters, up to 80 characters.');
+    if (!customerAddress) throw bad('Enter a street or building, area and city in 8 to 240 characters.');
+    return { name, customerAddress };
+}

@@ -1,42 +1,75 @@
-
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OvenSlot · Bakery dashboard</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#141e40">
+  <link rel="icon" href="data:,">
+  <title>OvenSlot · Baker dashboard</title>
+  <link rel="preload" href="/dashboard/jersey.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/dashboard/style.css">
   <script type="module" src="/dashboard/app.js"></script>
 </head>
-<body>
+<body class="entry">
   <header class="top">
-    <a class="brand" href="/dashboard"><span class="brand-icon" aria-hidden="true">O</span><span>OvenSlot</span></a>
-    <div class="top-right"><span id="connection" class="connection" role="status">Connecting</span><button id="logout" class="quiet" hidden>Sign out</button></div>
+    <div class="wrap bar">
+      <a class="brand" href="/dashboard"><span data-sprite="oven"></span>OvenSlot</a>
+      <div class="actions">
+        <span id="connection" role="status">Connecting</span>
+        <button id="motion" type="button" class="night" aria-label="Pause animation" title="Pause animation"><span data-sprite="snow"></span></button>
+        <button id="logout" type="button" class="night" hidden>Sign out</button>
+      </div>
+    </div>
   </header>
+  <div id="landscape" aria-hidden="true"><canvas id="village"></canvas></div>
   <main>
-    <section id="signin" class="signin panel" hidden>
-      <h1>Bakery dashboard</h1>
-      <p>Sign in to manage batches, customer orders, and pickup updates.</p>
-      <button id="login" class="primary">Sign in</button>
-      <p id="auth-error" role="alert"></p>
+    <section id="signin" class="wrap" hidden>
+      <div class="panel login-card">
+        <div class="crest" aria-hidden="true"><span data-sprite="holly"></span></div>
+        <h1>Welcome back!</h1>
+        <p>Sign in to your bakery dashboard.</p>
+        <form id="credentials">
+          <label class="field" for="email">Email address</label>
+          <input type="email" id="email" name="username" autocomplete="username" required placeholder="baker@example.com">
+          <label class="field" for="password">Password</label>
+          <div class="secret"><input type="password" id="password" name="password" required autocomplete="current-password" placeholder="Enter your password">
+            <button id="reveal" type="button" aria-label="Show password"><span data-sprite="eye"></span></button></div>
+          <button class="primary" id="enter" type="submit">Sign in <span aria-hidden="true">➜</span></button>
+        </form>
+        <p id="auth-error" role="alert"></p>
+        <button id="login" type="button">Use AWS sign-in</button>
+      </div>
     </section>
     <div id="workspace" hidden>
-      <div class="intro">
-        <div><p id="bakery-name" class="overline"></p><h1>Bakery dashboard</h1><p id="day-label" class="lede"></p></div>
-        <div class="actions"><label for="date">Working date</label><input id="date" type="date"><button id="refresh" class="quiet">Refresh</button></div>
+      <div class="intro wrap">
+        <div><p id="bakery-name"></p><h1>Orders</h1><p id="day-label"></p></div>
       </div>
-      <nav class="tabs" aria-label="Bakery dashboard">
-        <button type="button" data-tab="board" aria-current="page">Daily board</button>
-        <button type="button" data-tab="kitchen">Kitchen setup</button>
-        <button type="button" data-tab="requests">Customer requests</button>
-      </nav>
-      <p id="alert" class="alert" role="status" hidden></p>
-      <div id="content" aria-busy="true"></div>
+      <div class="wrap">
+        <div class="toolbar">
+          <nav class="tabs" aria-label="Bakery dashboard">
+            <button type="button" data-tab="board" aria-current="page"><span data-sprite="board"></span>Orders</button>
+            <button type="button" data-tab="batches"><span data-sprite="oven"></span>Batches</button>
+            <button type="button" data-tab="kitchen"><span data-sprite="cake"></span>Kitchen</button>
+            <button type="button" data-tab="requests"><span data-sprite="letter"></span>Requests<span id="pending" hidden></span></button>
+          </nav>
+          <div class="date-tools">
+            <div id="date-controls"><button type="button" class="night" id="today" hidden>Today</button><div class="picker">
+              <button type="button" id="prev" aria-label="Previous day">‹</button>
+              <input id="date" type="date" aria-label="Working date">
+              <button type="button" id="next" aria-label="Next day">›</button>
+            </div></div>
+            <button type="button" class="night" id="refresh" aria-label="Refresh" title="Refresh"><span data-sprite="refresh"></span></button>
+          </div>
+        </div>
+        <p id="alert" class="alert" role="status" hidden></p>
+        <p id="feedback" role="status" hidden></p>
+        <div id="content" aria-busy="true"></div>
+      </div>
     </div>
   </main>
-  <dialog id="dialog">
-    <div class="dialog-inner"><div class="dialog-head"><h2 id="dialog-title"></h2><button id="close-dialog" class="quiet" aria-label="Close">Close</button></div>
-    <div id="dialog-content"></div><p id="dialog-alert" class="error" role="alert"></p></div>
+  <dialog id="dialog" class="panel" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title"></h2><button id="close-dialog" class="quiet" aria-label="Close">×</button></div>
+    <div id="dialog-content"></div><p id="dialog-alert" role="alert"></p>
   </dialog>
 </body>
 </html>

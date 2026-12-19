@@ -28,13 +28,14 @@ export async function handleCustomer({ store, service, job, deliver, now = Date.
                     buttons: [{ id: 'ovenslot:notice:home', title: 'Main menu' }] };
             response = { state, message, text: message.body };
         }
+        const privateStep = state.contactField || response.state.contactField || response.state.draft?.customerAddress;
         const history = [...(previous?.history || []),
-            { role: 'customer', text: job.displayText || job.text, at: job.timestamp },
-            { role: 'bakery', text: response.text, at: now }].slice(-30);
+            { role: 'customer', text: privateStep ? '[Checkout]' : job.displayText || job.text, at: job.timestamp },
+            { role: 'bakery', text: privateStep ? '[Checkout]' : response.text, at: now }].slice(-30);
         try {
             await store.commit([
                 put(key, { state: response.state, history, lastAt: job.timestamp, expiresAt: epoch(now + 30 * day) }, previous),
-                put(recordId, { message: response.message, state: 'ready', expiresAt: epoch(now + 14 * day) }),
+                put(recordId, { message: response.message, privateStep: Boolean(privateStep), state: 'ready', expiresAt: epoch(now + 14 * day) }),
             ]);
         } catch (error) {
             if (!(error instanceof Conflict)) throw error;
@@ -60,7 +61,7 @@ export async function handleCustomer({ store, service, job, deliver, now = Date.
         if (state === 'ready') throw error;
         return { state };
     }
-    await store.commit([put(recordId, { ...versioned, state: 'sent', delivery }, versioned)]);
+    await store.commit([put(recordId, { ...versioned, ...(versioned.privateStep && { message: undefined }), state: 'sent', delivery }, versioned)]);
     return { state: 'sent', delivery };
 }
 
@@ -130,9 +131,9 @@ function makeNotice(item, order) {
     }
     case 'waitlist': return {
         text: 'A waitlist pickup opened for ' + when + '. Total ' + money(item.total) +
-            '.\n\nNext: Accept to book if it is still available, or decline the offer.',
+            '.\n\nNext: Review the opening and add your details before confirming.',
         detail: when + ' | ' + money(item.total), buttons: [
-            noticeButton('accept-wait', 'Accept opening', item.offerId), noticeButton('decline-wait', 'Decline opening', item.offerId),
+            noticeButton('accept-wait', 'Review opening', item.offerId), noticeButton('decline-wait', 'Decline opening', item.offerId),
         ],
     };
     default: return { text: 'You have an OvenSlot update.\n\nNext: Open your order to see its latest status.',

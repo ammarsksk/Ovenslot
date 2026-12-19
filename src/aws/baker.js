@@ -2,24 +2,27 @@
 import { Conflict } from './store.js';
 import { readRefund } from './refunds.js';
 import { available, dateValue, day, defaultKitchen, initialProducts, int, localDay, minute,
-    openDay, ovenOf, roundPickup, timeOn, workingBatch } from './kitchen.js';
-import { audit, bad, clean, displayOrder, epoch, hash, notice, orderKey, put, terminal, transaction, uid, verify } from './records.js';
+    openDay, ovenOf, priorityUnits, roundPickup, timeOn, workingBatch } from './kitchen.js';
+import { audit, bad, clean, customerDetails, displayOrder, epoch, hash, notice, orderKey, put, terminal, transaction, uid, verify } from './records.js';
 
 export function bakerService(store, service, clock = Date.now) {
     async function dashboard(date) {
-        const [setup, products, batches, orders, waitlist, help, changes, notices] = await Promise.all([
+        const [setup, products, batches, orders, waitlist, help, notices] = await Promise.all([
             service.settings(), service.catalog(), store.list('BATCH#' + date + '#'), store.list('ORDER#'),
-            store.list('WAIT#'), store.list('HELP#'), store.list('AUDIT#'), store.list('NOTICE#'),
+            store.list('WAIT#'), store.list('HELP#'), store.list('NOTICE#'),
         ]);
+        const now = clock();
         return { setup, products, batches: batches.sort((a, b) => a.startAt - b.startAt).map(batch => ({
                 ...batch, oven: ovenOf(batch), available: workingBatch(batch, setup),
+                started: now >= batch.startAt, finished: now >= batch.readyAt,
+                reserveUntil: batch.startAt - setup.priorityRelease * minute,
+                priorityHeld: batch.closed ? 0 : priorityUnits(batch, setup, now),
             })),
             orders: orders.filter(order => localDay(order.pickupAt) === date)
                 .sort((a, b) => a.pickupAt - b.pickupAt).map(order => ({ ...displayOrder(order), contact: order.address?.to })),
             waitlist: waitlist.filter(item => item.state === 'waiting' || item.state === 'offered' && item.offerExpires * 1000 > clock())
                 .map(({ id, items, pickupAt, state, kind }) => ({ id, items, pickupAt, state, kind })),
             help: help.filter(item => item.status === 'open').map(({ id, reason, at, address }) => ({ id, reason, at, contact: address?.to })),
-            audit: changes.sort((a, b) => b.at - a.at).slice(0, 20),
             noticeIssues: notices.filter(item => ['failed', 'unknown', 'undelivered', 'awaiting-template'].includes(item.state)).length,
         };
     }
@@ -201,6 +204,13 @@ export function bakerService(store, service, clock = Date.now) {
             if (action === 'product') return ok(await updateProduct(input, actor, now));
             if (action === 'batch') return ok(await updateBatch(input, actor, now));
             if (action === 'delay') return planDelay(input, actor, now);
+            if (action === 'customer-details') {
+                const order = await store.get(orderKey(input.id));
+                if (!order || order.v !== input.version) throw new Conflict();
+                if (terminal.has(order.status)) throw bad('This order is already closed.');
+                const updated = { ...order, ...customerDetails(input), updatedAt: now };
+                return ok([put(orderKey(order.id), updated, order), audit('order.contact', actor, now, order.id)]);
+            }
             if (action === 'status') {
                 const order = await store.get(orderKey(input.id));
                 if (!order || order.v !== input.version) throw new Conflict();
