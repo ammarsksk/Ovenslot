@@ -165,7 +165,11 @@ test('checkout requires customer details, then order changes and cancellation us
 
     const cancellation = await tap(f, a, changed, 'cancel:');
     assert.match(cancellation.text, /keep your booking/);
-    await tap(f, a, cancellation, 'cancel-confirm');
+    assert.match(cancellation.text, /Total: ₹/);
+    assert.doesNotMatch(cancellation.text, /frees one place/);
+    const cancelled = await tap(f, a, cancellation, 'cancel-confirm');
+    assert.equal(headerOf(cancelled), 'Order cancelled');
+    assert.match(cancelled.text, /^OS-[A-Z0-9]{8}\n\nOvenSlot records this as pay at pickup/);
     const board = await f.action('dashboard', { date: priorDay });
     assert.equal(board.orders[0].status, 'cancelled');
     assert.equal(board.capacity.used, 0);
@@ -185,6 +189,7 @@ test('typing, forged text IDs, and buttons from an earlier screen do not fill fi
     assert.equal(headerOf(stale), headerOf(basket));
     assert.match(stale.text, /1 x Butter cookies/);
     assert.doesNotMatch(stale.text, /2 x Butter cookies/);
+    assert.match(stale.text, /Items total: ₹300\.00/);
 });
 
 test('a stale price is never confirmed and the customer can choose again', async () => {

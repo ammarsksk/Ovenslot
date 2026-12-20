@@ -53,6 +53,9 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
     const api = (action, data = {}) => booking(action, { ...data, customerId, address: job.address, requestId: job.id });
     const { products, bakery } = await api('catalog');
     const productFor = id => products.find(product => product.id === id);
+    // Shown while building the basket. The priority fee is added later at review.
+    const itemsTotal = items => items.every(item => productFor(item.product))
+        ? 'Items total: ' + money(items.reduce((sum, item) => sum + item.quantity * productFor(item.product).price, 0)) : '';
     const draft = state.draft || { items: [] };
     const activeOrder = draft.orderId;
     const backFor = value => value.orderId ? ['order:' + value.orderId, 'Keep current order'] : main;
@@ -90,14 +93,14 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
     function cart(value, note = '') {
         if (!value.items.length) return productsMenu(value, 0, note);
         const rows = value.items.map(item => item.quantity + ' x ' + (productFor(item.product)?.name || item.product));
-        return screen('Step 1 of 5 | Your basket', [note, rows.join('\n')].filter(Boolean).join('\n\n'),
+        return screen('Step 1 of 5 | Your basket', [note, [...rows, itemsTotal(value.items)].filter(Boolean).join('\n')].filter(Boolean).join('\n\n'),
             'Choose a booking type to continue, or update your items.',
             [['types', 'Booking type'], ['catalog:0', 'Add an item'], ['edit-items:0', 'Edit items'], backFor(value)], { draft: value });
     }
 
     function editItems(page = 0, value = draft, note = '') {
-        return screen('Step 1 of 5 | Edit items', [note, value.items.map(item => item.quantity + ' x ' +
-            (productFor(item.product)?.name || item.product)).join('\n')].filter(Boolean).join('\n\n'),
+        return screen('Step 1 of 5 | Edit items', [note, [...value.items.map(item => item.quantity + ' x ' +
+            (productFor(item.product)?.name || item.product)), itemsTotal(value.items)].filter(Boolean).join('\n')].filter(Boolean).join('\n\n'),
             'Select an item to change its quantity or remove it.',
             pageOf(value.items.map(item => ['edit:' + item.product, productFor(item.product)?.short || item.product,
                 'Quantity ' + item.quantity]), page, 'edit-items', [['cart', 'Back to basket'], backFor(value)]), { draft: value });
@@ -228,8 +231,8 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         const { orders: records } = await api('orders');
         const order = records.find(record => record.id === id);
         if (!order?.editable) return manage(id, 'This booking can no longer be cancelled here.');
-        return screen('Cancel booking | Review', id + '\nPickup: ' + pickupLabel(order) +
-            '\nCancelling frees one place on this day.', 'Confirm cancellation or keep your booking.',
+        return screen('Cancel booking | Review', id + '\n\n' + summaryOfOrder(order) + '\n\nPickup: ' + pickupLabel(order) +
+            '\nTotal: ' + money(order.total), 'Confirm cancellation or keep your booking.',
             [['cancel-confirm', 'Confirm cancellation'], ['order:' + id, 'Keep booking']],
             { cancellation: { orderId: id, orderVersion: order.version } });
     }
@@ -317,9 +320,11 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         case 'change-items': return change(a, true);
         case 'cancel': return cancelReview(a);
         case 'cancel-confirm': {
+            const { orderId } = state.cancellation;
             const result = await api('cancel', state.cancellation);
-            return manage(state.cancellation.orderId, result.result === 'cancelled' ?
-                'Your order was cancelled.' : 'The order changed or baking has started.');
+            if (result.result !== 'cancelled') return manage(orderId, 'The order changed or baking has started.');
+            return screen('Order cancelled', orderId + '\n\n' + refundText(result.order.refund),
+                'Check your orders or return to the main menu.', [['orders', 'My orders'], main]);
         }
         case 'accept-delay':
         case 'decline-delay': {
