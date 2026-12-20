@@ -150,6 +150,7 @@ function board({ capacity, orders, setup }) {
         '</strong><span class="sub">' + estimate(order) + '</span>' + '<span class="sub">' + bookingBadge(order.kind) + '</span>' +
         '</div><div>' + chip(statusLabel(order.status), ['ready', 'collected'].includes(order.status) ? 'ok' :
             order.status === 'cancelled' || order.status === 'no-show' ? 'risk' : order.status === 'baking' ? 'baking' : '') +
+        (order.optimized && !finished(order) ? chip('Optimized order', 'ok') : '') +
         (order.atRisk && !finished(order) ? chip(order.proposal?.declined ? 'Time declined' : 'Runs late', 'risk') : '') +
         (order.refund?.status === 'pending' ? chip('Refund pending', 'risk') : '') +
         '</div>' + button(finished(order) ? 'Details' : 'Manage', 'order', order.id) + '</article>').join('');

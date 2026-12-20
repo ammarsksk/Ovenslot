@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { productionPlan } from '../src/aws/days.js';
 import { timeOn } from '../src/aws/kitchen.js';
 import { day, priorDay, cookie, cake, details, a, b, fixture, choices, choose, tap, bag, toReview } from '../test-support/booking.js';
 
@@ -69,6 +70,42 @@ test('oven estimates account for loads, cooling, parallel work and closing time'
     assert.equal(second.start, first.start);
     assert.equal(third.start, timeOn(day, '08:40'));
     assert.equal(third.oven, 2);
+});
+
+test('optimizer reshuffles equal-priority orders when that makes the day fit', () => {
+    const setup = { open: '08:00', close: '11:00', pickupClose: '09:45', ovenCount: 1 };
+    const products = [
+        { id: 'quick', capacity: 1, bake: 30, turnaround: 0, cool: 0, pack: 0 },
+        { id: 'long-cooling', capacity: 1, bake: 30, turnaround: 0, cool: 60, pack: 0 },
+    ];
+    const order = (id, product, sequence) => ({ id, status: 'confirmed', kind: 'standard', sequence,
+        createdAt: sequence, items: [{ product, quantity: 1 }] });
+    const plan = productionPlan([
+        order('quick-first', 'quick', 1),
+        order('cooling-second', 'long-cooling', 2),
+    ], day, setup, products, timeOn(day, '07:00'));
+
+    assert.deepEqual(plan.map(item => item.id), ['cooling-second', 'quick-first']);
+    assert.ok(plan.every(item => !item.atRisk));
+    assert.ok(plan.every(item => item.optimized));
+});
+
+test('optimizer keeps paid priority ahead of standard work even when lateness remains', () => {
+    const setup = { open: '08:00', close: '11:00', pickupClose: '09:45', ovenCount: 1 };
+    const products = [
+        { id: 'quick', capacity: 1, bake: 30, turnaround: 0, cool: 0, pack: 0 },
+        { id: 'long-cooling', capacity: 1, bake: 30, turnaround: 0, cool: 60, pack: 0 },
+    ];
+    const plan = productionPlan([
+        { id: 'priority', status: 'confirmed', kind: 'priority', sequence: 1, createdAt: 1,
+            items: [{ product: 'quick', quantity: 1 }] },
+        { id: 'standard', status: 'confirmed', kind: 'standard', sequence: 2, createdAt: 2,
+            items: [{ product: 'long-cooling', quantity: 1 }] },
+    ], day, setup, products, timeOn(day, '07:00'));
+
+    assert.deepEqual(plan.map(item => item.id), ['priority', 'standard']);
+    assert.equal(plan[1].atRisk, true);
+    assert.ok(plan.every(item => !item.optimized));
 });
 
 
