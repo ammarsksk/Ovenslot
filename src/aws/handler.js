@@ -9,6 +9,7 @@ import { hash } from './records.js';
 import { failure, json, parseBody, staticPage, text } from './http.js';
 import { handleCustomer, recordReceipt, sendDueNotices } from './worker.js';
 import { approvedTemplate } from './templates.js';
+import { reverseGeocode } from './geocode.js';
 
 let secretPromise;
 const queue = new SQSClient({});
@@ -88,7 +89,7 @@ export async function inbox(event) {
     const meta = await metaConfig();
     for (const [index, record] of event.Records.entries()) {
         try {
-            await handleCustomer({ store: table, service: bakery, job: JSON.parse(record.body),
+            await handleCustomer({ store: table, service: bakery, geocode: reverseGeocode, job: JSON.parse(record.body),
                 deliver: (job, message) => sendReply(meta, job, message) });
         } catch (error) {
             console.error('OvenSlot inbound retry', { name: error.name });

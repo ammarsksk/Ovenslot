@@ -15,7 +15,9 @@ const details = { name: 'Mira Shah', customerAddress: '18 Park Road, Bandra, Mum
 const a = '919200000001';
 const b = '919200000002';
 
-async function fixture({ capacity = 3, date = day } = {}) {
+async function fixture({ capacity = 3, date = day, geocode } = {}) {
+    // Fields every inbound job carries in production, such as the WhatsApp profile name.
+    let jobDefaults = {};
     let now = timeOn(priorDay, '09:00');
     let sequence = 0;
     const runId = () => String(++sequence);
@@ -35,9 +37,9 @@ async function fixture({ capacity = 3, date = day } = {}) {
         return available && request('confirm', phone, { ...details, optionId: available.id });
     };
     const sent = [];
-    const chat = async (phone, text, id = runId(), kind = text?.startsWith('ovenslot:') ? 'choice' : undefined) => {
-        const result = await handleCustomer({ store, service, now,
-            job: { id, sender: phone, address: { to: phone }, timestamp: now, text, kind },
+    const chat = async (phone, text, id = runId(), kind = text?.startsWith('ovenslot:') ? 'choice' : undefined, extra = {}) => {
+        const result = await handleCustomer({ store, service, now, geocode,
+            job: { id, sender: phone, address: { to: phone }, timestamp: now, text, kind, ...jobDefaults, ...extra },
             deliver: async (job, message) => {
                 const payload = replyPayload(message);
                 sent.push({ id: job.id, phone, text: message.body, payload });
@@ -46,7 +48,8 @@ async function fixture({ capacity = 3, date = day } = {}) {
         });
         return { ...result, ...sent.at(-1) };
     };
-    return { action, request, reserve, option, store, service, setTime: time => { now = time; }, clock, chat, sent };
+    return { action, request, reserve, option, store, service, setTime: time => { now = time; }, clock, chat, sent,
+        setJob: extra => { jobDefaults = extra; } };
 }
 
 const choices = response => response.payload?.interactive?.action;

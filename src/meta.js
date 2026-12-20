@@ -62,6 +62,12 @@ export function splitWebhook(payload, config) {
                 const phone = phoneNumber.test(message.from || '') ? message.from : '';
                 const bsuid = typeof message.from_user_id === 'string' ? message.from_user_id : '';
                 const sender = bsuid || phone;
+                const profile = array(value.contacts).find(contact => (contact?.wa_id && contact.wa_id === message.from) ||
+                    (bsuid && contact?.user_id === bsuid))?.profile?.name;
+                const profileName = typeof profile === 'string' ? profile.trim().slice(0, 80) : '';
+                const { latitude, longitude } = message.type === 'location' ? message.location || {} : {};
+                const place = Number.isFinite(latitude) && Number.isFinite(longitude)
+                    ? { latitude: Math.round(latitude * 1e4) / 1e4, longitude: Math.round(longitude * 1e4) / 1e4 } : undefined;
                 if (!sender || typeof message.id !== 'string' || !message.id || message.id.length > 512 ||
                     (config.testSenders.size && !config.testSenders.has(sender) && !config.testSenders.has(phone))) continue;
                 const timestamp = Number(message.timestamp) * 1000;
@@ -71,8 +77,10 @@ export function splitWebhook(payload, config) {
                 jobs.push({
                     id: message.id, sender, address: phone ? { to: phone } : { recipient: bsuid }, timestamp,
                     ...(['interactive', 'button'].includes(message.type) && { kind: 'choice' }),
-                    ...(!['text', 'interactive', 'button'].includes(message.type) && { kind: 'unsupported' }),
-                    text: text.slice(0, 512), displayText: (choice.label || text).slice(0, 512),
+                    ...(place ? { kind: 'location', location: place } :
+                        !['text', 'interactive', 'button'].includes(message.type) && { kind: 'unsupported' }),
+                    ...(profileName && { profileName }),
+                    text: text.slice(0, 512), displayText: (place ? '[Location]' : choice.label || text).slice(0, 512),
                 });
             }
             statuses.push(...array(value.statuses).filter(item => typeof item?.id === 'string'));
@@ -199,6 +207,10 @@ export function replyPayload(reply) {
                 },
             },
         };
+    }
+    if (message.kind === 'location_request') {
+        return { type: 'interactive', interactive: { type: 'location_request_message',
+            body: { text: message.body }, action: { name: 'send_location' } } };
     }
     return { type: 'text', text: { body: message.body, preview_url: false } };
 }

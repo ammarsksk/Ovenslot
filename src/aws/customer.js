@@ -46,10 +46,12 @@ const reasons = {
     booking: 'Help with a booking', other: 'Request a callback',
 };
 
-export async function customerMessage({ job, state = {}, booking, now = Date.now() }) {
+export async function customerMessage({ job, state = {}, booking, geocode, now = Date.now() }) {
     // Discard pre-upgrade time menus and quotes, never replay their choices.
     if (!state.daily) state = {};
     const customerId = job.address?.to || job.sender;
+    // Empty when the WhatsApp name has emoji or digits, so the customer types it instead.
+    const profileName = contactField('name', job.profileName);
     const api = (action, data = {}) => booking(action, { ...data, customerId, address: job.address, requestId: job.id });
     const { products, bakery } = await api('catalog');
     const productFor = id => products.find(product => product.id === id);
@@ -148,18 +150,42 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
 
     function ask(field, value, quote, offerId, error = '') {
         const name = field === 'name';
-        const controls = [
-            ...(!name ? [['edit-name', 'Change name']] : []),
+        const rest = [
             ...(value.name && value.customerAddress ? [['review', 'Back to review']] : []),
             ...(offerId ? [['decline-wait:' + offerId, 'Decline offer']] : [['types', 'Change pickup']]),
             backFor(value),
         ];
-        const details = name ? 'The baker needs your name and address for this order. You will collect it at the bakery.' :
+        // WhatsApp shows at most three reply buttons. Anything more would hide the shortcuts in a list.
+        const controls = name ? (profileName ? [['use-profile-name', 'Use my WhatsApp name'], ['more', 'More options']] : rest) :
+            [['share-location', 'Use my location'], ['edit-name', 'Change name'], ['more', 'More options']];
+        const details = name ? 'The baker needs your name and address for this order. You will collect it at the bakery.' +
+            (profileName ? '\n\nYour WhatsApp name: ' + profileName : '') :
             'Name: ' + value.name + '\nPlease include your building or street, area and city. This is a pickup order.';
         return screen('Step 4 of 5 | ' + (name ? 'Your name' : 'Your address'),
             [error, details, 'Pickup: ' + pickupLabel(quote)].filter(Boolean).join('\n\n'),
-            name ? 'Type your full name in one message.' : 'Type your address in one message.',
+            name ? 'Type your full name in one message' + (profileName ? ', or tap Use my WhatsApp name.' : '.') :
+                'Type your address in one message, or tap Use my location to share it from WhatsApp.',
             controls, { draft: value, quote, offerId, contactField: field });
+    }
+
+    function moreOptions() {
+        const field = state.contactField;
+        const { quote, offerId } = state;
+        const rows = [
+            [field === 'name' ? 'edit-name' : 'edit-address', field === 'name' ? 'Back to name' : 'Back to address'],
+            ...(draft.name && draft.customerAddress ? [['review', 'Back to review']] : []),
+            ...(offerId ? [['decline-wait:' + offerId, 'Decline offer']] : [['types', 'Change pickup']]),
+            backFor(draft),
+        ];
+        return screen('Step 4 of 5 | More options', 'Choose what to do, or type your ' + (field === 'name' ? 'name' : 'address') + ' now.',
+            'Pick an option, or type your answer.', rows, { draft, quote, offerId, contactField: field });
+    }
+
+    function roomStep(found, error = '') {
+        return screen('Step 4 of 5 | Flat or room', [error, 'Nearest address: ' + found].filter(Boolean).join('\n\n'),
+            'Type your flat, room or hostel in one message, for example H2 Room 204.',
+            [['use-found', 'Use as is'], ['edit-address', 'Type full address']],
+            { draft, quote: state.quote, offerId: state.offerId, contactField: 'room', found });
     }
 
     function checkout(value, quote, offerId) {
@@ -298,6 +324,22 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
         case 'edit-name': return ask('name', draft, state.quote, state.offerId);
         case 'edit-address': return ask('customerAddress', draft, state.quote, state.offerId);
         case 'review': return checkout(draft, state.quote, state.offerId);
+        case 'more': return state.contactField ? moreOptions() : home();
+        case 'use-profile-name': {
+            const name = contactField('name', job.profileName);
+            if (!name) return ask('name', draft, state.quote, state.offerId, 'We could not use your WhatsApp name. Please type it.');
+            return checkout({ ...draft, name }, state.quote, state.offerId);
+        }
+        case 'share-location': {
+            const body = 'Tap Send location. We will suggest an address and show it to you first. The location itself is not saved. Or just type your address.';
+            return { state, message: { kind: 'location_request', body }, text: body };
+        }
+        case 'use-found': {
+            const customerAddress = contactField('customerAddress', state.found);
+            return customerAddress ? checkout({ ...draft, customerAddress }, state.quote, state.offerId)
+                : ask('customerAddress', draft, state.quote, state.offerId);
+        }
+        case 'add-room': return state.found ? roomStep(state.found) : ask('customerAddress', draft, state.quote, state.offerId);
         case 'confirm':
         case 'confirm-updates': {
             const { quote, offerId } = state;
@@ -376,6 +418,21 @@ export async function customerMessage({ job, state = {}, booking, now = Date.now
             // Pickups sent before the menu update still resolve through the customer's own order.
             if (['accept-delay', 'decline-delay', 'accept-wait', 'decline-wait'].includes(key)) return action(key, ...parts);
         }
+    }
+    if (job.kind === 'location' && state.contactField === 'customerAddress') {
+        const found = contactField('customerAddress', await geocode?.(job.location.latitude, job.location.longitude));
+        if (!found) return ask('customerAddress', draft, state.quote, state.offerId,
+            'We could not turn that location into an address. Please type it instead.');
+        return screen('Step 4 of 5 | Confirm address', 'Nearest address we found:\n' + found +
+            '\n\nThis may not be exact. Add your flat or room if it is missing.',
+            'Use this address, add a flat or room, or type your own.',
+            [['use-found', 'Use this address'], ['add-room', 'Add flat or room'], ['edit-address', 'Type instead']],
+            { draft, quote: state.quote, offerId: state.offerId, contactField: 'customerAddress', found });
+    }
+    if (state.contactField === 'room') {
+        const full = contactField('customerAddress', job.kind ? '' : job.text + ', ' + state.found);
+        return full ? checkout({ ...draft, customerAddress: full }, state.quote, state.offerId)
+            : roomStep(state.found, 'Please send a short flat or room, such as H2 Room 204.');
     }
     if (state.contactField) {
         const field = state.contactField;

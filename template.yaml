@@ -194,6 +194,10 @@ Resources:
       Timeout: 35
       Policies:
         - !Ref BakeryDataPolicy
+        - Statement:
+            - Effect: Allow
+              Action: geo-places:ReverseGeocode
+              Resource: "*"
         - SQSPollerPolicy:
             QueueName: !GetAtt MessageQueue.QueueName
       Events:

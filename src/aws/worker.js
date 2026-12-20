@@ -9,7 +9,7 @@ const replyId = id => 'REPLY#' + hash(id);
 const chatId = id => 'CHAT#' + hash(id);
 const windowMs = day;
 
-export async function handleCustomer({ store, service, job, deliver, now = Date.now() }) {
+export async function handleCustomer({ store, service, job, deliver, geocode, now = Date.now() }) {
     const customer = job.address?.to || job.sender;
     const key = chatId(customer);
     const recordId = replyId(job.id);
@@ -20,7 +20,7 @@ export async function handleCustomer({ store, service, job, deliver, now = Date.
         if (previous?.lastAt > job.timestamp) return { state: 'older-message' };
         const state = previous && previous.lastAt + windowMs > job.timestamp ? previous.state : {};
         let response;
-        try { response = await customerMessage({ job, state, booking: service.booking, now }); }
+        try { response = await customerMessage({ job, state, booking: service.booking, geocode, now }); }
         catch (error) {
             if (error.status !== 400 && !/valid whole number/.test(error.message)) throw error;
             const message = state.prompt ? { ...state.prompt, body: error.message + '\n\nChoose an option below.' } :
