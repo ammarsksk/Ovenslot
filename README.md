@@ -26,9 +26,8 @@ Customers order in a chat. The baker gets a plan that fits the oven.
 
 </div>
 
-<!-- Add your demo video here once it is on YouTube:
-<p align="center"><a href="YOUR_YOUTUBE_LINK"><b>▶ Watch the 3-minute demo</b></a></p>
--->
+<p align="center"><a href="https://www.youtube.com/watch?v=_iUI3S00V4w"><b>▶ Watch the 3-minute demo</b></a></p>
+
 
 ---
 
